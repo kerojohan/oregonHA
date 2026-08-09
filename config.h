@@ -12,22 +12,8 @@ const char* WIFI_SSID = SECRET_WIFI_SSID;
 const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 
 // -------------------- Sleep --------------------
-const bool USE_DEEP_SLEEP = false; // debug: mantener despierto y emitir en continuo
-const uint32_t CONTINUOUS_TX_INTERVAL_MS = 5000;
+const bool USE_DEEP_SLEEP = true;
 const bool CONTINUOUS_REUSE_LAST_TEMP = true;
-
-// -------------------- OTA (Arduino IDE) --------------------
-const bool OTA_ENABLED = true;
-const uint32_t OTA_WINDOW_SEC = 90;  // ventana de actualización al arrancar
-const char* OTA_HOSTNAME = "oregonha";
-
-const bool DIAGNOSTIC_SERVER_ENABLED = true;
-const uint16_t DIAGNOSTIC_SERVER_PORT = 80;
-#ifdef SECRET_OTA_PASSWORD
-const char* OTA_PASSWORD = SECRET_OTA_PASSWORD;
-#else
-const char* OTA_PASSWORD = "";
-#endif
 
 // -------------------- Home Assistant REST --------------------
 const char* HA_URL = "http://192.168.1.39:8123";
@@ -38,7 +24,7 @@ const char* HA_TOKEN = SECRET_HA_TOKEN;
 const char* HA_TEMP_ENTITY_ID = "sensor.bth01_9e69_temperature";
 
 // -------------------- Temperatura (prep antes del envío RF) --------------------
-const uint32_t TEMP_PREP_SEC = 10; // margen para WiFi + HA antes del slot RF
+const uint32_t TEMP_PREP_SEC = 20; // margen para WiFi + HA antes del slot RF
 
 // -------------------- Backend RF --------------------
 enum RFBackend : uint8_t {

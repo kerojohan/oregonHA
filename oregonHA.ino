@@ -7,8 +7,6 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
-#include <ArduinoOTA.h>
-#include <WebServer.h>
 #include <SPI.h>
 #include "driver/rmt_tx.h"
 #include "driver/gpio.h"
@@ -23,23 +21,7 @@ RTC_DATA_ATTR bool lastTempValid = false;
 
 static bool g_timeOk = false;
 static uint32_t g_tempPeriodSec = 0;
-static WebServer g_diagServer(DIAGNOSTIC_SERVER_PORT);
-static bool g_diagServerStarted = false;
-static bool g_otaStarted = false;
-static uint32_t g_wifiConnectCount = 0;
-static uint32_t g_wifiFailureCount = 0;
-static uint32_t g_haRequestCount = 0;
-static uint32_t g_haSuccessCount = 0;
-static uint32_t g_haFailureCount = 0;
-static uint32_t g_rfTxCount = 0;
-static uint32_t g_rfFailureCount = 0;
-static int g_lastHaHttpCode = 0;
-static int g_lastHaError = 0;
-static uint32_t g_lastHaAttemptMs = 0;
-static uint32_t g_lastHaSuccessMs = 0;
-static uint32_t g_lastRfTxMs = 0;
-static char g_lastHaResult[96] = "Nunca consultado";
-static char g_lastRfResult[96] = "Nunca transmitido";
+
 
 // -------------------- Prototipos --------------------
 void conectarWiFi();
@@ -51,13 +33,7 @@ bool obtenerTemperaturaHA(float &tempC);
 bool initRFBackend();
 void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t nib7);
 void entrarDeepSleep(uint64_t tiempoSegundos);
-void iniciarOTA();
-void ventanaOTA(uint32_t segundos);
-void iniciarServidorDiagnostico();
-void atenderServidorDiagnostico();
-void actualizarEstadoHa(const char* resultado);
-void actualizarEstadoRf(const char* resultado);
-float getDebugTempC();
+
 
 void setup() {
   Serial.begin(115200);
@@ -81,12 +57,6 @@ void setup() {
   // ---- Sincronizar Hora NTP solo si hace falta ----
   if (!g_timeOk) {
     conectarWiFi();
-    if (OTA_ENABLED) {
-      iniciarOTA();
-      if (USE_DEEP_SLEEP && OTA_WINDOW_SEC > 0) {
-        ventanaOTA(OTA_WINDOW_SEC);
-      }
-    }
     sincronizarNTP();
     now = (uint64_t)time(nullptr);
     g_timeOk = (now > 1600000000ULL);
@@ -116,10 +86,6 @@ void setup() {
 
   // ---- Conectar WiFi justo antes de leer HA ----
   conectarWiFi();
-  if (OTA_ENABLED) {
-    iniciarOTA();
-  }
-
   // ---- Obtener temperatura desde Home Assistant ----
   float tempC = NAN;
   bool tempOk = obtenerTemperaturaHA(tempC);
@@ -140,6 +106,9 @@ void setup() {
   }
 
   now = (uint64_t)time(nullptr);
+  if (g_timeOk && now > nextTempEpoch) {
+    nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
+  }
   if (g_timeOk && now < nextTempEpoch) {
     Serial.printf("Esperando a epoch %llu para enviar temperatura\n", nextTempEpoch);
     esperarHastaEpoch(nextTempEpoch);
@@ -168,88 +137,9 @@ void setup() {
 }
 
 void loop() {
-  if (g_diagServerStarted) {
-    atenderServidorDiagnostico();
-  }
-
-  if (USE_DEEP_SLEEP) {
-    return;
-  }
-
-  static uint32_t lastTxMs = millis();
-  const uint32_t nowMs = millis();
-  const uint32_t txIntervalMs = g_tempPeriodSec * 1000UL;
-  if ((uint32_t)(nowMs - lastTxMs) < txIntervalMs) {
-    delay(20);
-    return;
-  }
-  lastTxMs = nowMs;
-
-  if (WiFi.status() != WL_CONNECTED) {
-    conectarWiFi();
-  }
-
-  float tempC = NAN;
-  const bool tempOk = obtenerTemperaturaHA(tempC);
-  if (!tempOk) {
-    tempC = lastTempValid ? lastTempC : 0.0f;
-    Serial.printf("HA: usando temperatura %s conocida %.1f C\n",
-                  lastTempValid ? "última" : "por defecto", tempC);
-  } else {
-    tempC = roundf(tempC * 10.0f) / 10.0f;
-    lastTempC = tempC;
-    lastTempValid = true;
-  }
-
-  Serial.printf("\n--- TX continuo (%lu ms) ---\n", (unsigned long)nowMs);
-  Serial.printf("Temperatura enviada: %.1f C\n", tempC);
-  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
-  delay(20);
 }
 
 // -------------------- Funciones --------------------
-void iniciarOTA() {
-  if (g_otaStarted) {
-    return;
-  }
-
-  ArduinoOTA.setHostname(OTA_HOSTNAME);
-  if (OTA_PASSWORD && strlen(OTA_PASSWORD) > 0) {
-    ArduinoOTA.setPassword(OTA_PASSWORD);
-  }
-
-  ArduinoOTA
-    .onStart([]() {
-      Serial.println("OTA: inicio");
-    })
-    .onEnd([]() {
-      Serial.println("OTA: fin");
-    })
-    .onProgress([](unsigned int progreso, unsigned int total) {
-      uint8_t pct = (total > 0) ? (progreso * 100 / total) : 0;
-      Serial.printf("OTA: %u%%\n", pct);
-    })
-    .onError([](ota_error_t error) {
-      Serial.printf("OTA: error %u\n", (unsigned)error);
-    });
-
-  ArduinoOTA.begin();
-  g_otaStarted = true;
-  Serial.printf("OTA: listo (%s)\n", OTA_HOSTNAME);
-}
-
-void ventanaOTA(uint32_t segundos) {
-  Serial.printf("OTA: ventana %u s\n", segundos);
-  const uint32_t inicio = millis();
-  while ((millis() - inicio) < (segundos * 1000UL)) {
-    ArduinoOTA.handle();
-    if (g_diagServerStarted) {
-      g_diagServer.handleClient();
-    }
-    delay(10);
-  }
-}
-
 void conectarWiFi() {
   Serial.println("\n--- Conectando WiFi ---");
   Serial.printf("SSID: %s\n", WIFI_SSID);
@@ -265,64 +155,14 @@ void conectarWiFi() {
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    g_wifiConnectCount++;
     Serial.println("\nWiFi conectado!");
     Serial.printf("IP: %s\n", WiFi.localIP().toString().c_str());
     Serial.printf("RSSI: %d dBm\n", WiFi.RSSI());
-    if (DIAGNOSTIC_SERVER_ENABLED && !g_diagServerStarted) {
-      iniciarServidorDiagnostico();
-    }
   } else {
-    g_wifiFailureCount++;
     Serial.println("\nERROR: No se pudo conectar a WiFi");
     Serial.println("Reintentando en 60 segundos...");
     entrarDeepSleep(60);
   }
-}
-
-void iniciarServidorDiagnostico() {
-  g_diagServer.on("/", HTTP_GET, []() {
-    String html;
-    html.reserve(1800);
-    html += "<!doctype html><html lang='es'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
-    html += "<title>oregonHA diagnóstico</title><style>body{font-family:system-ui;max-width:760px;margin:2rem auto;padding:0 1rem;background:#f4f6f8;color:#17202a}table{border-collapse:collapse;width:100%;background:white}td{padding:.55rem;border-bottom:1px solid #ddd}td:first-child{font-weight:600;width:45%}</style><h1>oregonHA</h1><table>";
-    html += "<tr><td>IP</td><td>" + WiFi.localIP().toString() + "</td></tr>";
-    html += "<tr><td>RSSI</td><td>" + String(WiFi.RSSI()) + " dBm</td></tr>";
-    html += "<tr><td>Uptime</td><td>" + String(millis() / 1000) + " s</td></tr>";
-    html += "<tr><td>Boot count</td><td>" + String(bootCount) + "</td></tr>";
-    html += "<tr><td>Última temperatura válida</td><td>" + String(lastTempValid ? String(lastTempC, 1) + " °C" : String("No disponible")) + "</td></tr>";
-    html += "<tr><td>Último resultado HA</td><td>" + String(g_lastHaResult) + "</td></tr>";
-    html += "<tr><td>HA solicitudes/éxitos/fallos</td><td>" + String(g_haRequestCount) + " / " + String(g_haSuccessCount) + " / " + String(g_haFailureCount) + "</td></tr>";
-    html += "<tr><td>Último HTTP HA</td><td>" + String(g_lastHaHttpCode) + "</td></tr>";
-    html += "<tr><td>Último resultado RF</td><td>" + String(g_lastRfResult) + "</td></tr>";
-    html += "<tr><td>RF transmisiones/fallos</td><td>" + String(g_rfTxCount) + " / " + String(g_rfFailureCount) + "</td></tr>";
-    html += "<tr><td>OTA</td><td>" + String(g_otaStarted ? "Activa" : "Inactiva") + "</td></tr>";
-    html += "</table><p>Actualización automática: <a href='/'>recargar</a></p></html>";
-    g_diagServer.send(200, "text/html; charset=utf-8", html);
-  });
-  g_diagServer.onNotFound([]() {
-    g_diagServer.send(404, "text/plain; charset=utf-8", "404 - Usa /");
-  });
-  g_diagServer.begin();
-  g_diagServerStarted = true;
-  Serial.printf("Diagnóstico web: http://%s:%u/\n", WiFi.localIP().toString().c_str(), DIAGNOSTIC_SERVER_PORT);
-}
-
-void atenderServidorDiagnostico() {
-  g_diagServer.handleClient();
-  if (g_otaStarted) {
-    ArduinoOTA.handle();
-  }
-}
-
-void actualizarEstadoHa(const char* resultado) {
-  strncpy(g_lastHaResult, resultado, sizeof(g_lastHaResult) - 1);
-  g_lastHaResult[sizeof(g_lastHaResult) - 1] = '\0';
-}
-
-void actualizarEstadoRf(const char* resultado) {
-  strncpy(g_lastRfResult, resultado, sizeof(g_lastRfResult) - 1);
-  g_lastRfResult[sizeof(g_lastRfResult) - 1] = '\0';
 }
 
 void sincronizarNTP() {
@@ -925,38 +765,18 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
 
   const RFTiming timing = { OREGON_HIGH_US, OREGON_LOW_US, OREGON_GAP_US, 2 };
 
-  g_rfTxCount++;
-  g_lastRfTxMs = millis();
   if (!g_rf || !g_rf->transmitBits(bits, bitlen, timing)) {
-    g_rfFailureCount++;
-    strncpy(g_lastRfResult, "Fallo en transmisión RF", sizeof(g_lastRfResult) - 1);
-    g_lastRfResult[sizeof(g_lastRfResult) - 1] = '\0';
     Serial.println("ERROR: fallo en transmisión RF");
-  } else {
-    strncpy(g_lastRfResult, "Transmisión correcta", sizeof(g_lastRfResult) - 1);
-    g_lastRfResult[sizeof(g_lastRfResult) - 1] = '\0';
   }
 }
 
 bool obtenerTemperaturaHA(float &tempC) {
-  g_haRequestCount++;
-  g_lastHaAttemptMs = millis();
-  g_lastHaHttpCode = 0;
-  g_lastHaError = 0;
   if (WiFi.status() != WL_CONNECTED) {
-    g_haFailureCount++;
-    g_lastHaError = -1;
-    strncpy(g_lastHaResult, "WiFi no conectado", sizeof(g_lastHaResult) - 1);
-    g_lastHaResult[sizeof(g_lastHaResult) - 1] = '\0';
     Serial.println("HA: WiFi no conectado");
     return false;
   }
 
   if (!HA_TOKEN || strlen(HA_TOKEN) == 0 || !HA_TEMP_ENTITY_ID || strlen(HA_TEMP_ENTITY_ID) == 0) {
-    g_haFailureCount++;
-    g_lastHaError = -2;
-    strncpy(g_lastHaResult, "Token o entity_id no configurado", sizeof(g_lastHaResult) - 1);
-    g_lastHaResult[sizeof(g_lastHaResult) - 1] = '\0';
     Serial.println("HA: Token o entity_id no configurado");
     return false;
   }
@@ -973,10 +793,6 @@ bool obtenerTemperaturaHA(float &tempC) {
 
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    g_haFailureCount++;
-    g_lastHaHttpCode = code;
-    g_lastHaError = code;
-    snprintf(g_lastHaResult, sizeof(g_lastHaResult), "HTTP %d", code);
     Serial.printf("HA HTTP error: %d\n", code);
     http.end();
     return false;
@@ -988,26 +804,16 @@ bool obtenerTemperaturaHA(float &tempC) {
   StaticJsonDocument<512> doc;
   DeserializationError err = deserializeJson(doc, payload);
   if (err) {
-    g_haFailureCount++;
-    g_lastHaError = -3;
-    snprintf(g_lastHaResult, sizeof(g_lastHaResult), "JSON: %s", err.c_str());
     Serial.printf("HA JSON error: %s\n", err.c_str());
     return false;
   }
 
   const char* state = doc["state"];
   if (!state) {
-    g_haFailureCount++;
-    g_lastHaError = -4;
-    strncpy(g_lastHaResult, "State vacío", sizeof(g_lastHaResult) - 1);
-    g_lastHaResult[sizeof(g_lastHaResult) - 1] = '\0';
     Serial.println("HA: state vacío");
     return false;
   }
   if (!strcmp(state, "unknown") || !strcmp(state, "unavailable")) {
-    g_haFailureCount++;
-    g_lastHaError = -5;
-    snprintf(g_lastHaResult, sizeof(g_lastHaResult), "State %s", state);
     Serial.printf("HA: state=%s\n", state);
     return false;
   }
@@ -1015,20 +821,11 @@ bool obtenerTemperaturaHA(float &tempC) {
   char* endPtr = nullptr;
   float value = strtof(state, &endPtr);
   if (endPtr == state || *endPtr != '\0' || !isfinite(value)) {
-    g_haFailureCount++;
-    g_lastHaError = -6;
-    snprintf(g_lastHaResult, sizeof(g_lastHaResult), "State no numérico: %s", state);
     Serial.printf("HA: state no numérico: %s\n", state);
     return false;
   }
 
   tempC = value;
-  g_haSuccessCount++;
-  g_lastHaSuccessMs = millis();
-  g_lastHaHttpCode = HTTP_CODE_OK;
-  g_lastHaError = 0;
-  strncpy(g_lastHaResult, "Lectura correcta", sizeof(g_lastHaResult) - 1);
-  g_lastHaResult[sizeof(g_lastHaResult) - 1] = '\0';
   Serial.printf("HA: temperatura=%.2f C\n", tempC);
   return true;
 }
@@ -1042,13 +839,4 @@ void entrarDeepSleep(uint64_t tiempoSegundos) {
 
   esp_sleep_enable_timer_wakeup(tiempoSegundos * 1000000ULL);
   esp_deep_sleep_start();
-}
-
-float getDebugTempC() {
-  if (CONTINUOUS_REUSE_LAST_TEMP && lastTempValid) {
-    return lastTempC;
-  }
-
-  const float fallbackTempC = 21.5f;
-  return fallbackTempC;
 }
