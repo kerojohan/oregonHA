@@ -12,13 +12,13 @@ const char* WIFI_SSID = SECRET_WIFI_SSID;
 const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 
 // -------------------- Sleep --------------------
-const bool USE_DEEP_SLEEP = true;
+const bool USE_DEEP_SLEEP = false;
 const bool CONTINUOUS_REUSE_LAST_TEMP = true;
 
 // -------------------- Home Assistant REST --------------------
 const char* HA_URL = "http://192.168.1.39:8123";
 #ifndef SECRET_HA_TOKEN
-#define SECRET_HA_TOKEN "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiI5OWZlNzY5YjAwMzM0NTY3YjllMzgwNDk4MGNiOGVmOSIsImlhdCI6MTc2OTg0NDkwNywiZXhwIjoyMDg1MjA0OTA3fQ.gdr2ulYw4ijILOeGexGyQuvWkRl1CDfFZtlwSsr9eV0"
+#define SECRET_HA_TOKEN ""
 #endif
 const char* HA_TOKEN = SECRET_HA_TOKEN;
 const char* HA_TEMP_ENTITY_ID = "sensor.bth01_9e69_temperature";
@@ -36,8 +36,8 @@ const RFBackend RF_BACKEND = RF_BACKEND_CC1101;
 
 // -------------------- Oregon TX --------------------
 const int TX_GPIO = 4;  // FS1000A DATA o CC1101 GDO0 (modo async serial)
-const uint8_t OREGON_CHANNEL = 1;
-const uint8_t OREGON_DEVICE_ID = 144;
+const uint8_t OREGON_CHANNEL = 4;
+const uint8_t OREGON_DEVICE_ID = 255;
 const uint8_t OREGON_ROLLING_CODE = 0x2;
 const uint16_t OREGON_HIGH_US = 471;
 const uint16_t OREGON_LOW_US  = 506;
