@@ -106,10 +106,12 @@ void setup() {
   }
 
   now = (uint64_t)time(nullptr);
-  if (g_timeOk && now > nextTempEpoch) {
+  if (g_timeOk && now > nextTempEpoch + OREGON_LATE_SEND_GRACE_SEC) {
     nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
   }
-  if (g_timeOk && now < nextTempEpoch) {
+  if (OREGON_SEND_IMMEDIATELY) {
+    nextTempEpoch = now;
+  } else if (g_timeOk && now < nextTempEpoch) {
     Serial.printf("Esperando a epoch %llu para enviar temperatura\n", nextTempEpoch);
     esperarHastaEpoch(nextTempEpoch);
   }
@@ -137,7 +139,7 @@ void setup() {
 }
 
 void loop() {
-  delay(g_tempPeriodSec * 1000UL);
+  delay(OREGON_CONTINUOUS_PERIOD_SEC * 1000UL);
   ESP.restart();
 }
 
@@ -768,10 +770,14 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
   int bitlen = 0;
   build_raw_ook_bits(raw_hex, bits, bitlen);
 
-  const RFTiming timing = { OREGON_HIGH_US, OREGON_LOW_US, OREGON_GAP_US, 2 };
+  const RFTiming timing = { OREGON_HIGH_US, OREGON_LOW_US, OREGON_GAP_US, OREGON_FRAME_REPEATS };
 
-  if (!g_rf || !g_rf->transmitBits(bits, bitlen, timing)) {
-    Serial.println("ERROR: fallo en transmisión RF");
+  for (uint8_t burst = 0; burst < OREGON_SEND_BURSTS; ++burst) {
+    Serial.printf("RF burst %u/%u\n", burst + 1, OREGON_SEND_BURSTS);
+    if (!g_rf || !g_rf->transmitBits(bits, bitlen, timing)) {
+      Serial.println("ERROR: fallo en transmisión RF");
+    }
+    if (burst + 1 < OREGON_SEND_BURSTS) delay(OREGON_BURST_GAP_MS);
   }
 }
 

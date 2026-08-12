@@ -42,6 +42,12 @@ const uint8_t OREGON_ROLLING_CODE = 0x2;
 const uint16_t OREGON_HIGH_US = 471;
 const uint16_t OREGON_LOW_US  = 506;
 const uint16_t OREGON_GAP_US  = 8714;
+const uint8_t OREGON_FRAME_REPEATS = 2;
+const uint8_t OREGON_SEND_BURSTS = 2;
+const uint16_t OREGON_BURST_GAP_MS = 9000;
+const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
+const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
+const bool OREGON_SEND_IMMEDIATELY = true;
 
 // -------------------- CC1101 (SPI) --------------------
 const int CC1101_SCK_GPIO = 6;
