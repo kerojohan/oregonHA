@@ -14,6 +14,8 @@ const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 // -------------------- Sleep --------------------
 const bool USE_DEEP_SLEEP = false;
 const bool CONTINUOUS_REUSE_LAST_TEMP = true;
+const uint32_t WATCHDOG_TIMEOUT_SEC = 15;
+const uint32_t MAX_BOOT_RUNTIME_SEC = 75;
 
 // -------------------- Home Assistant REST --------------------
 const char* HA_URL = "http://192.168.1.39:8123";
@@ -48,6 +50,8 @@ const uint16_t OREGON_BURST_GAP_MS = 9000;
 const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
 const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
 const bool OREGON_SEND_IMMEDIATELY = true;
+const bool OREGON_SEND_BOOT_FRAME = true;
+const float OREGON_BOOT_TEMP_C = 21.0f;
 
 // -------------------- CC1101 (SPI) --------------------
 const int CC1101_SCK_GPIO = 6;

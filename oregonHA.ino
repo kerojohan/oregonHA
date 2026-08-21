@@ -8,6 +8,8 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <SPI.h>
+#include <Preferences.h>
+#include "esp_task_wdt.h"
 #include "driver/rmt_tx.h"
 #include "driver/gpio.h"
 #include <time.h>
@@ -19,6 +21,7 @@ RTC_DATA_ATTR uint64_t nextTempEpoch = 0;
 RTC_DATA_ATTR float lastTempC = NAN;
 RTC_DATA_ATTR bool lastTempValid = false;
 
+static Preferences g_prefs;
 static bool g_timeOk = false;
 static uint32_t g_tempPeriodSec = 0;
 
@@ -33,6 +36,10 @@ bool obtenerTemperaturaHA(float &tempC);
 bool initRFBackend();
 void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t nib7);
 void entrarDeepSleep(uint64_t tiempoSegundos);
+void loadLastTemp();
+void saveLastTemp(float tempC);
+void resetWatchdog();
+void delayWithWatchdog(uint32_t ms);
 
 
 void setup() {
@@ -46,9 +53,38 @@ void setup() {
   Serial.printf("Boot #%d\n", bootCount);
   Serial.println("================================");
 
+  esp_timer_create_args_t restartTimerArgs = {
+    .callback = [](void*) { ESP.restart(); },
+    .arg = nullptr,
+    .dispatch_method = ESP_TIMER_TASK,
+    .name = "restart"
+  };
+  esp_timer_handle_t restartTimer;
+  if (esp_timer_create(&restartTimerArgs, &restartTimer) == ESP_OK) {
+    esp_timer_start_once(restartTimer, MAX_BOOT_RUNTIME_SEC * 1000000ULL);
+  }
+
+  esp_task_wdt_config_t wdtConfig = {
+    .timeout_ms = WATCHDOG_TIMEOUT_SEC * 1000,
+    .idle_core_mask = 0,
+    .trigger_panic = true
+  };
+  esp_task_wdt_init(&wdtConfig);
+  esp_task_wdt_add(NULL);
+
   if (!initRFBackend()) {
     Serial.println("ERROR: No se pudo inicializar el backend RF");
     entrarDeepSleep(60);
+  }
+
+  loadLastTemp();
+
+  if (OREGON_SEND_BOOT_FRAME) {
+    float bootTempC = lastTempValid ? lastTempC : OREGON_BOOT_TEMP_C;
+    lastTempC = bootTempC;
+    lastTempValid = true;
+    Serial.println("\n--- Enviando Oregon inicial ---");
+    sendOregonFrame(bootTempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
   }
 
   uint64_t now = (uint64_t)time(nullptr);
@@ -79,7 +115,7 @@ void setup() {
       } else {
         uint64_t delayMs = sleepSec * 1000ULL;
         if (delayMs > 60000ULL) delayMs = 60000ULL;
-        delay((uint32_t)delayMs);
+        delayWithWatchdog((uint32_t)delayMs);
       }
     }
   }
@@ -103,6 +139,7 @@ void setup() {
     tempC = roundf(tempC * 10.0f) / 10.0f;
     lastTempC = tempC;
     lastTempValid = true;
+    saveLastTemp(tempC);
   }
 
   now = (uint64_t)time(nullptr);
@@ -139,7 +176,9 @@ void setup() {
 }
 
 void loop() {
-  delay(OREGON_CONTINUOUS_PERIOD_SEC * 1000UL);
+  const uint32_t periodMs = OREGON_CONTINUOUS_PERIOD_SEC * 1000UL;
+  const uint32_t elapsedMs = millis();
+  delayWithWatchdog(elapsedMs < periodMs ? periodMs - elapsedMs : 1);
   ESP.restart();
 }
 
@@ -153,7 +192,7 @@ void conectarWiFi() {
 
   int intentos = 0;
   while (WiFi.status() != WL_CONNECTED && intentos < 30) {
-    delay(500);
+    delayWithWatchdog(500);
     Serial.print(".");
     intentos++;
   }
@@ -177,7 +216,7 @@ void sincronizarNTP() {
   int intentos = 0;
   while (!getLocalTime(&timeinfo) && intentos < 10) {
     Serial.print(".");
-    delay(500);
+    delayWithWatchdog(500);
     intentos++;
   }
 
@@ -188,6 +227,37 @@ void sincronizarNTP() {
   } else {
     Serial.println("\nERROR: No se pudo obtener la hora NTP");
   }
+}
+
+void loadLastTemp() {
+  g_prefs.begin("oregon", true);
+  lastTempValid = g_prefs.getBool("valid", lastTempValid);
+  if (lastTempValid) {
+    lastTempC = g_prefs.getFloat("temp", lastTempC);
+  }
+  g_prefs.end();
+}
+
+void saveLastTemp(float tempC) {
+  g_prefs.begin("oregon", false);
+  g_prefs.putFloat("temp", tempC);
+  g_prefs.putBool("valid", true);
+  g_prefs.end();
+}
+
+void resetWatchdog() {
+  esp_task_wdt_reset();
+}
+
+void delayWithWatchdog(uint32_t ms) {
+  const uint32_t stepMs = 1000;
+  while (ms > 0) {
+    resetWatchdog();
+    uint32_t chunk = ms > stepMs ? stepMs : ms;
+    delay(chunk);
+    ms -= chunk;
+  }
+  resetWatchdog();
 }
 
 uint32_t getTempPeriodSec() {
@@ -213,9 +283,9 @@ void esperarHastaEpoch(uint64_t targetEpoch) {
     if (now >= targetEpoch) break;
     uint64_t diff = targetEpoch - now;
     if (diff > 1) {
-      delay(200);
+      delayWithWatchdog(200);
     } else {
-      delay(10);
+      delayWithWatchdog(10);
     }
   }
 }
@@ -550,7 +620,7 @@ public:
       Serial.println("CC1101: calibración fallida");
       return false;
     }
-    delay(2);
+    delayWithWatchdog(2);
     if (!strobe(CC1101_SIDLE)) {
       Serial.println("CC1101: no entra en IDLE");
       return false;
@@ -570,6 +640,7 @@ protected:
     if (!strobe(CC1101_SFTX)) return false;
     if (!strobe(CC1101_STX)) return false;
     delayMicroseconds(150);
+    resetWatchdog();
     return true;
   }
 
@@ -777,7 +848,7 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
     if (!g_rf || !g_rf->transmitBits(bits, bitlen, timing)) {
       Serial.println("ERROR: fallo en transmisión RF");
     }
-    if (burst + 1 < OREGON_SEND_BURSTS) delay(OREGON_BURST_GAP_MS);
+    if (burst + 1 < OREGON_SEND_BURSTS) delayWithWatchdog(OREGON_BURST_GAP_MS);
   }
 }
 
@@ -842,6 +913,7 @@ bool obtenerTemperaturaHA(float &tempC) {
 }
 
 void entrarDeepSleep(uint64_t tiempoSegundos) {
+  resetWatchdog();
   Serial.println("\n--- Entrando en Deep Sleep ---");
   Serial.printf("Duración: %llu segundos (%.1f minutos)\n",
                 tiempoSegundos, tiempoSegundos / 60.0);
