@@ -27,11 +27,12 @@ static uint32_t g_tempPeriodSec = 0;
 
 
 // -------------------- Prototipos --------------------
-void conectarWiFi();
-void sincronizarNTP();
+bool conectarWiFi();
+bool sincronizarNTP();
 uint32_t getTempPeriodSec();
 uint64_t align_next_epoch(uint64_t now, uint32_t period_sec);
 void esperarHastaEpoch(uint64_t targetEpoch);
+uint32_t logPhaseMs(const char* name, uint32_t startMs);
 bool obtenerTemperaturaHA(float &tempC);
 bool initRFBackend();
 void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t nib7);
@@ -46,6 +47,7 @@ void setup() {
   Serial.begin(115200);
   delay(500);
 
+  uint32_t bootStartMs = millis();
   bootCount++;
   Serial.println();
   Serial.println("================================");
@@ -72,89 +74,89 @@ void setup() {
   esp_task_wdt_init(&wdtConfig);
   esp_task_wdt_add(NULL);
 
+  uint32_t phaseStart = millis();
   if (!initRFBackend()) {
     Serial.println("ERROR: No se pudo inicializar el backend RF");
     entrarDeepSleep(60);
   }
+  logPhaseMs("init RF", phaseStart);
 
   loadLastTemp();
-
-  if (OREGON_SEND_BOOT_FRAME) {
-    float bootTempC = lastTempValid ? lastTempC : OREGON_BOOT_TEMP_C;
-    lastTempC = bootTempC;
-    lastTempValid = true;
-    Serial.println("\n--- Enviando Oregon inicial ---");
-    sendOregonFrame(bootTempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
-  }
 
   uint64_t now = (uint64_t)time(nullptr);
   g_timeOk = (now > 1600000000ULL);
 
-  // ---- Sincronizar Hora NTP solo si hace falta ----
-  if (!g_timeOk) {
-    conectarWiFi();
+  phaseStart = millis();
+  bool wifiOk = conectarWiFi();
+  logPhaseMs("WiFi", phaseStart);
+
+  if (!g_timeOk && wifiOk) {
+    phaseStart = millis();
     sincronizarNTP();
+    logPhaseMs("NTP", phaseStart);
     now = (uint64_t)time(nullptr);
     g_timeOk = (now > 1600000000ULL);
-    if (USE_DEEP_SLEEP) {
-      WiFi.disconnect(true);
-    }
   }
 
   g_tempPeriodSec = getTempPeriodSec();
-  if (g_timeOk) {
-    if (nextTempEpoch == 0) nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
-    uint64_t tempPrepEpoch = (nextTempEpoch > TEMP_PREP_SEC) ? (nextTempEpoch - TEMP_PREP_SEC) : nextTempEpoch;
+  if (g_timeOk && nextTempEpoch == 0) nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
 
-    // Despertar TEMP_PREP_SEC segundos antes del slot RF
+  if (g_timeOk) {
+    uint64_t tempPrepEpoch = (nextTempEpoch > TEMP_PREP_SEC) ? (nextTempEpoch - TEMP_PREP_SEC) : nextTempEpoch;
+    Serial.printf("Diag now=%llu nextTempEpoch=%llu prepEpoch=%llu\n", now, nextTempEpoch, tempPrepEpoch);
     if (now < tempPrepEpoch) {
       uint64_t sleepSec = tempPrepEpoch - now;
+      Serial.printf("Diag sleepSec=%llu\n", sleepSec);
       if (USE_DEEP_SLEEP) {
-        Serial.printf("Sleep hasta T-Prep (%llu s)\n", sleepSec);
+        WiFi.disconnect(true);
         entrarDeepSleep(sleepSec);
-      } else {
-        uint64_t delayMs = sleepSec * 1000ULL;
-        if (delayMs > 60000ULL) delayMs = 60000ULL;
-        delayWithWatchdog((uint32_t)delayMs);
       }
+      uint64_t delayMs = sleepSec * 1000ULL;
+      if (delayMs > 60000ULL) delayMs = 60000ULL;
+      delayWithWatchdog((uint32_t)delayMs);
     }
   }
 
-  // ---- Conectar WiFi justo antes de leer HA ----
-  conectarWiFi();
-  // ---- Obtener temperatura desde Home Assistant ----
   float tempC = NAN;
+  phaseStart = millis();
   bool tempOk = obtenerTemperaturaHA(tempC);
-  if (!tempOk) {
-    if (lastTempValid) {
-      tempC = lastTempC;
-      Serial.println("HA: temperatura no disponible, usando última conocida");
-    } else {
-      tempC = 0.0f;
-      Serial.println("HA: temperatura no disponible y sin histórico, usando 0.0");
-    }
-  }
-
+  logPhaseMs("consulta HA", phaseStart);
   if (tempOk) {
     tempC = roundf(tempC * 10.0f) / 10.0f;
     lastTempC = tempC;
     lastTempValid = true;
     saveLastTemp(tempC);
+  } else if (lastTempValid) {
+    tempC = lastTempC;
+    Serial.println("HA: temperatura no disponible, usando última conocida");
+  } else {
+    tempC = OREGON_BOOT_TEMP_C;
+    lastTempC = tempC;
+    lastTempValid = true;
+    Serial.println("HA: temperatura no disponible y sin histórico, usando OREGON_BOOT_TEMP_C");
   }
 
   now = (uint64_t)time(nullptr);
-  if (g_timeOk && now > nextTempEpoch + OREGON_LATE_SEND_GRACE_SEC) {
-    nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
-  }
-  if (OREGON_SEND_IMMEDIATELY) {
-    nextTempEpoch = now;
-  } else if (g_timeOk && now < nextTempEpoch) {
-    Serial.printf("Esperando a epoch %llu para enviar temperatura\n", nextTempEpoch);
-    esperarHastaEpoch(nextTempEpoch);
+  if (g_timeOk) {
+    int64_t retraso = (int64_t)now - (int64_t)nextTempEpoch;
+    Serial.printf("Diag now=%llu nextTempEpoch=%llu retraso=%lld\n", now, nextTempEpoch, retraso);
+    if (retraso > (int64_t)OREGON_LATE_SEND_GRACE_SEC) {
+      do {
+        nextTempEpoch += g_tempPeriodSec;
+      } while (now > nextTempEpoch + OREGON_LATE_SEND_GRACE_SEC);
+      Serial.printf("Slot tardío, saltando a nextTempEpoch=%llu\n", nextTempEpoch);
+    }
+    if (now < nextTempEpoch) {
+      Serial.printf("Esperando a epoch %llu para enviar temperatura\n", nextTempEpoch);
+      esperarHastaEpoch(nextTempEpoch);
+    }
   }
 
+  logPhaseMs("boot", bootStartMs);
   Serial.println("\n--- Enviando Oregon ---");
+  phaseStart = millis();
   sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  logPhaseMs("transmisión RF completa", phaseStart);
 
   if (g_timeOk) {
     nextTempEpoch += g_tempPeriodSec;
@@ -165,9 +167,11 @@ void setup() {
       now = (uint64_t)time(nullptr);
       uint64_t nextWake = (nextTempEpoch > TEMP_PREP_SEC) ? (nextTempEpoch - TEMP_PREP_SEC) : nextTempEpoch;
       uint64_t sleepSec = (nextWake > now) ? (nextWake - now) : 1;
-      Serial.printf("Sleep hasta epoch %llu (en %llu s)\n", nextWake, sleepSec);
+      Serial.printf("Diag now=%llu nextTempEpoch=%llu sleepSec=%llu\n", now, nextTempEpoch, sleepSec);
+      WiFi.disconnect(true);
       entrarDeepSleep(sleepSec);
     } else {
+      WiFi.disconnect(true);
       entrarDeepSleep(g_tempPeriodSec);
     }
   } else {
@@ -183,7 +187,8 @@ void loop() {
 }
 
 // -------------------- Funciones --------------------
-void conectarWiFi() {
+bool conectarWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return true;
   Serial.println("\n--- Conectando WiFi ---");
   Serial.printf("SSID: %s\n", WIFI_SSID);
 
@@ -201,14 +206,14 @@ void conectarWiFi() {
     Serial.println("\nWiFi conectado!");
     Serial.printf("IP: %s\n", WiFi.localIP().toString().c_str());
     Serial.printf("RSSI: %d dBm\n", WiFi.RSSI());
-  } else {
-    Serial.println("\nERROR: No se pudo conectar a WiFi");
-    Serial.println("Reintentando en 60 segundos...");
-    entrarDeepSleep(60);
+    return true;
   }
+
+  Serial.println("\nERROR: No se pudo conectar a WiFi");
+  return false;
 }
 
-void sincronizarNTP() {
+bool sincronizarNTP() {
   Serial.println("\n--- Sincronizando hora NTP ---");
   configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
 
@@ -224,9 +229,11 @@ void sincronizarNTP() {
     char timeString[64];
     strftime(timeString, sizeof(timeString), "%A, %B %d %Y %H:%M:%S", &timeinfo);
     Serial.println("\nHora sincronizada: " + String(timeString));
-  } else {
-    Serial.println("\nERROR: No se pudo obtener la hora NTP");
+    return true;
   }
+
+  Serial.println("\nERROR: No se pudo obtener la hora NTP");
+  return false;
 }
 
 void loadLastTemp() {
@@ -288,6 +295,12 @@ void esperarHastaEpoch(uint64_t targetEpoch) {
       delayWithWatchdog(10);
     }
   }
+}
+
+uint32_t logPhaseMs(const char* name, uint32_t startMs) {
+  uint32_t elapsed = millis() - startMs;
+  Serial.printf("Diag fase %s=%lu ms\n", name, (unsigned long)elapsed);
+  return elapsed;
 }
 
 // ---------------------------------------------------------------------------

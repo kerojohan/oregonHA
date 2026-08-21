@@ -12,7 +12,7 @@ const char* WIFI_SSID = SECRET_WIFI_SSID;
 const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 
 // -------------------- Sleep --------------------
-const bool USE_DEEP_SLEEP = false;
+const bool USE_DEEP_SLEEP = true;
 const bool CONTINUOUS_REUSE_LAST_TEMP = true;
 const uint32_t WATCHDOG_TIMEOUT_SEC = 15;
 const uint32_t MAX_BOOT_RUNTIME_SEC = 75;
@@ -26,7 +26,7 @@ const char* HA_TOKEN = SECRET_HA_TOKEN;
 const char* HA_TEMP_ENTITY_ID = "sensor.bth01_9e69_temperature";
 
 // -------------------- Temperatura (prep antes del envío RF) --------------------
-const uint32_t TEMP_PREP_SEC = 20; // margen para WiFi + HA antes del slot RF
+const uint32_t TEMP_PREP_SEC = 35;
 
 // -------------------- Backend RF --------------------
 enum RFBackend : uint8_t {
@@ -45,12 +45,12 @@ const uint16_t OREGON_HIGH_US = 471;
 const uint16_t OREGON_LOW_US  = 506;
 const uint16_t OREGON_GAP_US  = 8714;
 const uint8_t OREGON_FRAME_REPEATS = 2;
-const uint8_t OREGON_SEND_BURSTS = 2;
+const uint8_t OREGON_SEND_BURSTS = 1;
 const uint16_t OREGON_BURST_GAP_MS = 9000;
 const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
 const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
-const bool OREGON_SEND_IMMEDIATELY = true;
-const bool OREGON_SEND_BOOT_FRAME = true;
+const bool OREGON_SEND_IMMEDIATELY = false;
+const bool OREGON_SEND_BOOT_FRAME = false;
 const float OREGON_BOOT_TEMP_C = 21.0f;
 
 // -------------------- CC1101 (SPI) --------------------

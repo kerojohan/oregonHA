@@ -10,6 +10,14 @@ PPM=0
 DURATION=""
 DEVICE_INDEX=""
 SUMMARY_EVERY=30
+EXPECTED_PERIOD=43
+LATE_GRACE=8
+DUPLICATE_WITHIN=15
+TEMP_GRACE_C="0.2"
+HA_URL=""
+HA_TOKEN=""
+HA_ENTITY=""
+LOG_FILE=""
 ANALYZE=0
 
 usage() {
@@ -28,6 +36,14 @@ Opciones:
   -d, --device IDX        Indice/dispositivo rtl_433
   -T, --time SPEC         Duracion rtl_433, por ejemplo 90s o 5m
   -s, --summary SEC       Resumen cada N segundos (por defecto: 30)
+  --period SEC            Periodo esperado entre matches (por defecto: 43)
+  --late-grace SEC        Margen para descuadre de tiempo (por defecto: 8)
+  --duplicate-within SEC  Ignora rafagas duplicadas para auditoria (por defecto: 15)
+  --temp-grace C          Margen temperatura RF vs HA (por defecto: 0.2)
+  --ha-url URL            URL Home Assistant
+  --ha-token TOKEN        Token Home Assistant
+  --ha-entity ENTITY      Entidad temperatura Home Assistant
+  -o, --output FILE       Guarda tambien el log en un fichero
   -A, --analyze           Activa analisis Oregon bruto (-A -N) ademas del decode
   -h, --help              Muestra esta ayuda
 
@@ -72,6 +88,38 @@ while [[ $# -gt 0 ]]; do
       SUMMARY_EVERY="$2"
       shift 2
       ;;
+    --period)
+      EXPECTED_PERIOD="$2"
+      shift 2
+      ;;
+    --late-grace)
+      LATE_GRACE="$2"
+      shift 2
+      ;;
+    --duplicate-within)
+      DUPLICATE_WITHIN="$2"
+      shift 2
+      ;;
+    --temp-grace)
+      TEMP_GRACE_C="$2"
+      shift 2
+      ;;
+    --ha-url)
+      HA_URL="$2"
+      shift 2
+      ;;
+    --ha-token)
+      HA_TOKEN="$2"
+      shift 2
+      ;;
+    --ha-entity)
+      HA_ENTITY="$2"
+      shift 2
+      ;;
+    -o|--output)
+      LOG_FILE="$2"
+      shift 2
+      ;;
     -A|--analyze)
       ANALYZE=1
       shift
@@ -98,11 +146,40 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
+if [[ -z "$HA_URL" && -f "config.h" ]]; then
+  HA_URL="$(grep -E '^const char\* HA_URL = ' config.h | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+fi
+if [[ -z "$HA_ENTITY" && -f "config.h" ]]; then
+  HA_ENTITY="$(grep -E '^const char\* HA_TEMP_ENTITY_ID = ' config.h | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+fi
+if [[ -z "$HA_TOKEN" && -f "secrets.h" ]]; then
+  HA_TOKEN="$(grep -E '^#define SECRET_HA_TOKEN ' secrets.h | sed -E 's/.*"([^"]*)".*/\1/' || true)"
+fi
+
 tmp_json="$(mktemp)"
+tmp_log="$(mktemp)"
 cleanup() {
-  rm -f "$tmp_json"
+  rm -f "$tmp_json" "$tmp_log"
 }
 trap cleanup EXIT
+
+log_line() {
+  printf '%s\n' "$*" | tee -a "$tmp_log"
+}
+
+fetch_ha_temp() {
+  if [[ -z "$HA_URL" || -z "$HA_TOKEN" || -z "$HA_ENTITY" ]]; then
+    printf ''
+    return 0
+  fi
+  curl -fsS -H "Authorization: Bearer $HA_TOKEN" -H "Content-Type: application/json" "$HA_URL/api/states/$HA_ENTITY" 2>/dev/null \
+    | jq -r '.state // empty' 2>/dev/null || true
+}
+
+if [[ -n "$LOG_FILE" ]]; then
+  : > "$LOG_FILE"
+  exec > >(tee -a "$LOG_FILE") 2>&1
+fi
 
 rtl_cmd=(rtl_433 -R 12 -M time:iso -M level -M noise -F json)
 rtl_cmd+=(-f "$FREQ" -g "$GAIN" -p "$PPM")
@@ -128,6 +205,11 @@ Capturando Oregon con rtl_433
   PPM            : $PPM
   Analisis bruto : $ANALYZE
   Resumen cada   : $SUMMARY_EVERY s
+  Periodo esperado: $EXPECTED_PERIOD s
+  Margen tiempo  : $LATE_GRACE s
+  Margen temp HA : $TEMP_GRACE_C C
+  HA entity      : ${HA_ENTITY:-no configurada}
+  Log fichero    : ${LOG_FILE:-no}
 
 Comando:
   ${rtl_cmd[*]}
@@ -135,7 +217,11 @@ EOF
 
 total=0
 matches=0
+missing=0
+time_bad=0
+temp_bad=0
 last_match_time=""
+last_match_epoch=""
 best_snr=""
 last_summary_epoch="$(date +%s)"
 
@@ -143,7 +229,7 @@ print_summary() {
   local now
   now="$(date +%s)"
   local elapsed=$((now - last_summary_epoch))
-  printf '\n[SUMMARY] ultimos %+ds, decodes Oregon=%d, matches=%d' "$elapsed" "$total" "$matches"
+  printf '\n[SUMMARY] ultimos %+ds, decodes Oregon=%d, matches=%d, perdidos=%d, descuadres=%d, temp_bad=%d' "$elapsed" "$total" "$matches" "$missing" "$time_bad" "$temp_bad"
   if [[ -n "$best_snr" ]]; then
     printf ', mejor_snr=%s dB' "$best_snr"
   fi
@@ -184,10 +270,52 @@ stdbuf -oL -eL "${rtl_cmd[@]}" 2>&1 | tee "$tmp_json" | while IFS= read -r line;
   fi
 
   prefix="OTHER"
+  audit=""
+  ha_temp=""
+  delta_s=""
+  temp_delta=""
+  event_epoch="$(date -d "$time_s" +%s 2>/dev/null || date +%s)"
   if [[ "$channel" == "$CHANNEL" && "$sensor_id" == "$DEVICE_ID" ]]; then
-    prefix="MATCH"
-    matches=$((matches + 1))
     last_match_time="$time_s"
+    if [[ -n "$last_match_epoch" ]]; then
+      delta_s=$((event_epoch - last_match_epoch))
+      if (( delta_s > DUPLICATE_WITHIN )); then
+        expected_slots=$(((delta_s + EXPECTED_PERIOD / 2) / EXPECTED_PERIOD))
+        if (( expected_slots < 1 )); then expected_slots=1; fi
+        expected_delta=$((expected_slots * EXPECTED_PERIOD))
+        diff=$((delta_s - expected_delta))
+        if (( diff < 0 )); then diff=$((-diff)); fi
+        if (( expected_slots > 1 )); then
+          lost=$((expected_slots - 1))
+          missing=$((missing + lost))
+          audit="${audit} lost=${lost}"
+        fi
+        if (( diff > LATE_GRACE )); then
+          time_bad=$((time_bad + 1))
+          audit="${audit} time_bad delta=${delta_s}s expected=${expected_delta}s"
+        else
+          audit="${audit} delta=${delta_s}s"
+        fi
+      else
+        prefix="DUP"
+        audit="${audit} duplicate_delta=${delta_s}s"
+      fi
+    fi
+    if [[ "$prefix" != "DUP" ]]; then
+      prefix="MATCH"
+      matches=$((matches + 1))
+      last_match_epoch="$event_epoch"
+    fi
+    ha_temp="$(fetch_ha_temp)"
+    if [[ -n "$ha_temp" && -n "$temp_c" ]]; then
+      temp_delta="$(awk -v a="$temp_c" -v b="$ha_temp" 'BEGIN { d=a-b; if (d < 0) d=-d; printf "%.2f", d }')"
+      if ! awk -v d="$temp_delta" -v g="$TEMP_GRACE_C" 'BEGIN { exit (d <= g) ? 0 : 1 }'; then
+        temp_bad=$((temp_bad + 1))
+        audit="${audit} temp_bad ha=${ha_temp}C diff=${temp_delta}C"
+      else
+        audit="${audit} ha=${ha_temp}C diff=${temp_delta}C"
+      fi
+    fi
     if [[ -n "$snr" ]]; then
       if [[ -z "$best_snr" ]] || awk -v a="$snr" -v b="$best_snr" 'BEGIN { exit (a > b) ? 0 : 1 }'; then
         best_snr="$snr"
@@ -195,8 +323,8 @@ stdbuf -oL -eL "${rtl_cmd[@]}" 2>&1 | tee "$tmp_json" | while IFS= read -r line;
     fi
   fi
 
-  printf '[%s] t=%s ch=%s id=%s temp=%sC mic=%s level=%s noise=%s snr=%s\n' \
-    "$prefix" "${time_s:-?}" "${channel:-?}" "${sensor_id:-?}" "${temp_c:-?}" "${mic:-?}" "${level:-?}" "${noise:-?}" "${snr:-?}"
+  printf '[%s] t=%s ch=%s id=%s temp=%sC mic=%s level=%s noise=%s snr=%s%s\n' \
+    "$prefix" "${time_s:-?}" "${channel:-?}" "${sensor_id:-?}" "${temp_c:-?}" "${mic:-?}" "${level:-?}" "${noise:-?}" "${snr:-?}" "$audit"
 
   now_epoch="$(date +%s)"
   if (( now_epoch - last_summary_epoch >= SUMMARY_EVERY )); then
