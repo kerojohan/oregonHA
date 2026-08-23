@@ -183,6 +183,11 @@ void loop() {
   const uint32_t periodMs = OREGON_CONTINUOUS_PERIOD_SEC * 1000UL;
   const uint32_t elapsedMs = millis();
   delayWithWatchdog(elapsedMs < periodMs ? periodMs - elapsedMs : 1);
+  if (!USE_DEEP_SLEEP && CONTINUOUS_REUSE_LAST_TEMP && lastTempValid) {
+    Serial.println("\n--- Enviando Oregon ---");
+    sendOregonFrame(lastTempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+    return;
+  }
   ESP.restart();
 }
 
