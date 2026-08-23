@@ -183,9 +183,22 @@ void loop() {
   const uint32_t periodMs = OREGON_CONTINUOUS_PERIOD_SEC * 1000UL;
   const uint32_t elapsedMs = millis();
   delayWithWatchdog(elapsedMs < periodMs ? periodMs - elapsedMs : 1);
-  if (!USE_DEEP_SLEEP && CONTINUOUS_REUSE_LAST_TEMP && lastTempValid) {
+  if (!USE_DEEP_SLEEP) {
+    float tempC = NAN;
+    if (WiFi.status() != WL_CONNECTED) conectarWiFi();
+    if (obtenerTemperaturaHA(tempC)) {
+      tempC = roundf(tempC * 10.0f) / 10.0f;
+      lastTempC = tempC;
+      lastTempValid = true;
+      saveLastTemp(tempC);
+    } else if (CONTINUOUS_REUSE_LAST_TEMP && lastTempValid) {
+      tempC = lastTempC;
+      Serial.println("HA: temperatura no disponible, usando última conocida");
+    } else {
+      ESP.restart();
+    }
     Serial.println("\n--- Enviando Oregon ---");
-    sendOregonFrame(lastTempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+    sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
     return;
   }
   ESP.restart();
