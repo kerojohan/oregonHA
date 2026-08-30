@@ -24,6 +24,8 @@ RTC_DATA_ATTR bool lastTempValid = false;
 static Preferences g_prefs;
 static bool g_timeOk = false;
 static uint32_t g_tempPeriodSec = 0;
+static portMUX_TYPE g_tempMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool g_haTaskStarted = false;
 
 
 // -------------------- Prototipos --------------------
@@ -34,6 +36,8 @@ uint64_t align_next_epoch(uint64_t now, uint32_t period_sec);
 void esperarHastaEpoch(uint64_t targetEpoch);
 uint32_t logPhaseMs(const char* name, uint32_t startMs);
 bool obtenerTemperaturaHA(float &tempC);
+void startHaTemperatureTask();
+void haTemperatureTask(void* parameter);
 bool initRFBackend();
 void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t nib7);
 void entrarDeepSleep(uint64_t tiempoSegundos);
@@ -54,30 +58,35 @@ void setup() {
   Serial.println("ESP32-C3 OREGON HA TX");
   Serial.printf("Boot #%d\n", bootCount);
   Serial.println("================================");
+  pinMode(TX_GPIO, OUTPUT);
+  digitalWrite(TX_GPIO, LOW);
 
-  esp_timer_create_args_t restartTimerArgs = {
-    .callback = [](void*) { ESP.restart(); },
-    .arg = nullptr,
-    .dispatch_method = ESP_TIMER_TASK,
-    .name = "restart"
-  };
-  esp_timer_handle_t restartTimer;
-  if (esp_timer_create(&restartTimerArgs, &restartTimer) == ESP_OK) {
-    esp_timer_start_once(restartTimer, MAX_BOOT_RUNTIME_SEC * 1000000ULL);
+  if (USE_DEEP_SLEEP) {
+    esp_timer_create_args_t restartTimerArgs = {
+      .callback = [](void*) { ESP.restart(); },
+      .arg = nullptr,
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "restart"
+    };
+    esp_timer_handle_t restartTimer;
+    if (esp_timer_create(&restartTimerArgs, &restartTimer) == ESP_OK) {
+      esp_timer_start_once(restartTimer, MAX_BOOT_RUNTIME_SEC * 1000000ULL);
+    }
+
+    esp_task_wdt_config_t wdtConfig = {
+      .timeout_ms = WATCHDOG_TIMEOUT_SEC * 1000,
+      .idle_core_mask = 0,
+      .trigger_panic = true
+    };
+    esp_task_wdt_init(&wdtConfig);
+    esp_task_wdt_add(NULL);
   }
 
-  esp_task_wdt_config_t wdtConfig = {
-    .timeout_ms = WATCHDOG_TIMEOUT_SEC * 1000,
-    .idle_core_mask = 0,
-    .trigger_panic = true
-  };
-  esp_task_wdt_init(&wdtConfig);
-  esp_task_wdt_add(NULL);
-
   uint32_t phaseStart = millis();
-  if (!initRFBackend()) {
+  while (!initRFBackend()) {
     Serial.println("ERROR: No se pudo inicializar el backend RF");
-    entrarDeepSleep(60);
+    if (USE_DEEP_SLEEP) entrarDeepSleep(60);
+    delayWithWatchdog(1000);
   }
   logPhaseMs("init RF", phaseStart);
 
@@ -89,6 +98,10 @@ void setup() {
   phaseStart = millis();
   bool wifiOk = conectarWiFi();
   logPhaseMs("WiFi", phaseStart);
+  if (!USE_DEEP_SLEEP) {
+    startHaTemperatureTask();
+    return;
+  }
 
   if (!g_timeOk && wifiOk) {
     phaseStart = millis();
@@ -180,28 +193,34 @@ void setup() {
 }
 
 void loop() {
-  const uint32_t periodMs = OREGON_CONTINUOUS_PERIOD_SEC * 1000UL;
-  const uint32_t elapsedMs = millis();
-  delayWithWatchdog(elapsedMs < periodMs ? periodMs - elapsedMs : 1);
-  if (!USE_DEEP_SLEEP) {
-    float tempC = NAN;
-    if (WiFi.status() != WL_CONNECTED) conectarWiFi();
-    if (obtenerTemperaturaHA(tempC)) {
-      tempC = roundf(tempC * 10.0f) / 10.0f;
-      lastTempC = tempC;
-      lastTempValid = true;
-      saveLastTemp(tempC);
-    } else if (CONTINUOUS_REUSE_LAST_TEMP && lastTempValid) {
-      tempC = lastTempC;
-      Serial.println("HA: temperatura no disponible, usando última conocida");
-    } else {
-      ESP.restart();
-    }
-    Serial.println("\n--- Enviando Oregon ---");
-    sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
-    return;
+  if (USE_DEEP_SLEEP) {
+    ESP.restart();
   }
-  ESP.restart();
+
+  static uint32_t nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
+  int32_t waitMs = (int32_t)(nextSendMs - millis());
+  if (waitMs > 0) {
+    delayWithWatchdog((uint32_t)waitMs);
+  }
+
+  float tempC = NAN;
+  bool tempValid = false;
+  portENTER_CRITICAL(&g_tempMux);
+  tempC = lastTempC;
+  tempValid = lastTempValid;
+  portEXIT_CRITICAL(&g_tempMux);
+  if (tempValid && !isnan(tempC)) {
+    tempC = roundf(tempC * 10.0f) / 10.0f;
+  } else {
+    tempC = OREGON_BOOT_TEMP_C;
+  }
+
+  Serial.println("\n--- Enviando Oregon ---");
+  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
+  if ((int32_t)(millis() - nextSendMs) > 0) {
+    nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
+  }
 }
 
 // -------------------- Funciones --------------------
@@ -271,7 +290,7 @@ void saveLastTemp(float tempC) {
 }
 
 void resetWatchdog() {
-  esp_task_wdt_reset();
+  if (USE_DEEP_SLEEP) esp_task_wdt_reset();
 }
 
 void delayWithWatchdog(uint32_t ms) {
@@ -507,6 +526,8 @@ public:
   explicit RFRmtBase(int data_gpio) : m_dataGpio(data_gpio) {}
 
   bool init() override {
+    if (m_txChan && m_copyEncoder) return true;
+
     rmt_tx_channel_config_t tx_config = {
       .gpio_num = (gpio_num_t)m_dataGpio,
       .clk_src = RMT_CLK_SRC_DEFAULT,
@@ -880,6 +901,33 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
       Serial.println("ERROR: fallo en transmisión RF");
     }
     if (burst + 1 < OREGON_SEND_BURSTS) delayWithWatchdog(OREGON_BURST_GAP_MS);
+  }
+}
+
+void startHaTemperatureTask() {
+  if (g_haTaskStarted) return;
+  BaseType_t ok = xTaskCreatePinnedToCore(haTemperatureTask, "ha_temp", 8192, nullptr, 1, nullptr, 0);
+  if (ok == pdPASS) {
+    g_haTaskStarted = true;
+  } else {
+    Serial.println("HA: no se pudo crear tarea separada");
+  }
+}
+
+void haTemperatureTask(void* parameter) {
+  (void)parameter;
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) conectarWiFi();
+    float tempC = NAN;
+    if (obtenerTemperaturaHA(tempC)) {
+      tempC = roundf(tempC * 10.0f) / 10.0f;
+      portENTER_CRITICAL(&g_tempMux);
+      lastTempC = tempC;
+      lastTempValid = true;
+      portEXIT_CRITICAL(&g_tempMux);
+      saveLastTemp(tempC);
+    }
+    vTaskDelay(pdMS_TO_TICKS(10000));
   }
 }
 

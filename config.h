@@ -12,7 +12,7 @@ const char* WIFI_SSID = SECRET_WIFI_SSID;
 const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 
 // -------------------- Sleep --------------------
-const bool USE_DEEP_SLEEP = true;
+const bool USE_DEEP_SLEEP = false;
 const bool CONTINUOUS_REUSE_LAST_TEMP = true;
 const uint32_t WATCHDOG_TIMEOUT_SEC = 15;
 const uint32_t MAX_BOOT_RUNTIME_SEC = 75;
@@ -34,21 +34,22 @@ enum RFBackend : uint8_t {
   RF_BACKEND_CC1101 = 1
 };
 
-const RFBackend RF_BACKEND = RF_BACKEND_CC1101;
+const RFBackend RF_BACKEND = RF_BACKEND_FS1000A;
 
 // -------------------- Oregon TX --------------------
 const int TX_GPIO = 4;  // FS1000A DATA o CC1101 GDO0 (modo async serial)
 const uint8_t OREGON_CHANNEL = 4;
 const uint8_t OREGON_DEVICE_ID = 255;
 const uint8_t OREGON_ROLLING_CODE = 0x2;
-const uint16_t OREGON_HIGH_US = 471;
-const uint16_t OREGON_LOW_US  = 506;
-const uint16_t OREGON_GAP_US  = 8714;
+const uint16_t OREGON_HIGH_US = 492;
+const uint16_t OREGON_LOW_US  = 484;
+const uint16_t OREGON_GAP_US  = 8690;
 const uint8_t OREGON_FRAME_REPEATS = 2;
-const uint8_t OREGON_SEND_BURSTS = 2;
-const uint16_t OREGON_BURST_GAP_MS = 9000;
+const uint8_t OREGON_SEND_BURSTS = 1;
+const uint16_t OREGON_BURST_GAP_MS = 0;
 const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
 const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
+const uint32_t OREGON_CONTINUOUS_PERIOD_MS = 43011;
 const bool OREGON_SEND_IMMEDIATELY = false;
 const bool OREGON_SEND_BOOT_FRAME = false;
 const float OREGON_BOOT_TEMP_C = 21.0f;
