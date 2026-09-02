@@ -12,6 +12,7 @@
 #include "esp_task_wdt.h"
 #include "driver/rmt_tx.h"
 #include "driver/gpio.h"
+#include "esp_wifi.h"
 #include <time.h>
 #include "config.h"
 
@@ -199,9 +200,11 @@ void loop() {
 
   static uint32_t nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
   int32_t waitMs = (int32_t)(nextSendMs - millis());
-  if (waitMs > 0) {
-    delayWithWatchdog((uint32_t)waitMs);
+  if (waitMs > 3) {
+    vTaskDelay(pdMS_TO_TICKS(waitMs - 2));
   }
+  if (RF_BACKEND == RF_BACKEND_FS1000A) taskDISABLE_INTERRUPTS();
+  while ((int32_t)(nextSendMs - millis()) > 0) {}
 
   float tempC = NAN;
   bool tempValid = false;
@@ -217,9 +220,10 @@ void loop() {
 
   Serial.println("\n--- Enviando Oregon ---");
   sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  if (RF_BACKEND == RF_BACKEND_FS1000A) taskENABLE_INTERRUPTS();
   nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
-  if ((int32_t)(millis() - nextSendMs) > 0) {
-    nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
+  while ((int32_t)(millis() - nextSendMs) >= 0) {
+    nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   }
 }
 
@@ -230,6 +234,8 @@ bool conectarWiFi() {
   Serial.printf("SSID: %s\n", WIFI_SSID);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  esp_wifi_set_ps(WIFI_PS_NONE);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int intentos = 0;
@@ -549,16 +555,18 @@ public:
     rmt_symbol_word_t items[512];
     if (bitlen > (int)(sizeof(items) / sizeof(items[0]))) return false;
 
+    const uint8_t highLevel = invertData() ? 0 : 1;
+    const uint8_t lowLevel = invertData() ? 1 : 0;
     for (int i = 0; i < bitlen; ++i) {
       if (bitstream[i]) {
-        items[i].level0 = 1;
+        items[i].level0 = highLevel;
         items[i].duration0 = timing.high_us;
-        items[i].level1 = 0;
+        items[i].level1 = lowLevel;
         items[i].duration1 = timing.low_us;
       } else {
-        items[i].level0 = 0;
+        items[i].level0 = lowLevel;
         items[i].duration0 = timing.low_us;
-        items[i].level1 = 1;
+        items[i].level1 = highLevel;
         items[i].duration1 = timing.high_us;
       }
     }
@@ -586,6 +594,7 @@ public:
 protected:
   virtual bool beforeBurst() { return true; }
   virtual bool afterBurst() { return true; }
+  virtual bool invertData() const { return false; }
 
   int m_dataGpio;
   rmt_channel_handle_t m_txChan = NULL;
@@ -687,11 +696,13 @@ public:
   const char* name() const override { return "CC1101-SPI-ASYNC"; }
 
 protected:
+  bool invertData() const override { return CC1101_INVERT_DATA; }
+
   bool beforeBurst() override {
     if (!strobe(CC1101_SIDLE)) return false;
     if (!strobe(CC1101_SFTX)) return false;
     if (!strobe(CC1101_STX)) return false;
-    delayMicroseconds(150);
+    delayMicroseconds(CC1101_STX_SETTLE_US);
     resetWatchdog();
     return true;
   }
@@ -807,18 +818,18 @@ private:
     writeReg(CC1101_IOCFG2, 0x2E);
     // En TX asíncrono el dato entra por GDO0; dejarlo en alta impedancia
     // evita que el propio CC1101 lo conduzca fuera de la ventana de TX.
-    writeReg(CC1101_IOCFG0, 0x2E);
+    writeReg(CC1101_IOCFG0, CC1101_IOCFG0_VALUE);
     writeReg(CC1101_FIFOTHR, 0x47);
     writeReg(CC1101_PKTLEN, 0xFF);
     writeReg(CC1101_PKTCTRL1, 0x00);
-    writeReg(CC1101_PKTCTRL0, 0x30);
+    writeReg(CC1101_PKTCTRL0, CC1101_PKTCTRL0_VALUE);
     writeReg(CC1101_FSCTRL1, 0x06);
     writeReg(CC1101_FSCTRL0, 0x00);
 
     // 433.92 MHz @ 26 MHz crystal -> FREQ = 0x10B071
-    writeReg(CC1101_FREQ2, 0x10);
-    writeReg(CC1101_FREQ1, 0xB0);
-    writeReg(CC1101_FREQ0, 0x71);
+    writeReg(CC1101_FREQ2, CC1101_FREQ2_VALUE);
+    writeReg(CC1101_FREQ1, CC1101_FREQ1_VALUE);
+    writeReg(CC1101_FREQ0, CC1101_FREQ0_VALUE);
 
     // OOK asíncrono: la entrada por GDO0 debe seguir la celda Oregon
     // (~500 us por símbolo, ~2 kbps).
@@ -881,13 +892,15 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
   char raw_hex[43];
   build_raw_from_payload(payload_bytes, raw_hex);
 
-  Serial.print(F("Temp: "));
-  Serial.print(temp_c, 1);
-  Serial.print(F("°C, CH: "));
-  Serial.print(channel);
-  Serial.print(F(", House: "));
-  Serial.println(device_id);
-  Serial.printf("OREGON raw: %s\n", raw_hex);
+  if (RF_VERBOSE_LOG) {
+    Serial.print(F("Temp: "));
+    Serial.print(temp_c, 1);
+    Serial.print(F("°C, CH: "));
+    Serial.print(channel);
+    Serial.print(F(", House: "));
+    Serial.println(device_id);
+    Serial.printf("OREGON raw: %s\n", raw_hex);
+  }
 
   uint8_t bits[512];
   int bitlen = 0;
@@ -896,7 +909,7 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
   const RFTiming timing = { OREGON_HIGH_US, OREGON_LOW_US, OREGON_GAP_US, OREGON_FRAME_REPEATS };
 
   for (uint8_t burst = 0; burst < OREGON_SEND_BURSTS; ++burst) {
-    Serial.printf("RF burst %u/%u\n", burst + 1, OREGON_SEND_BURSTS);
+    if (RF_VERBOSE_LOG) Serial.printf("RF burst %u/%u\n", burst + 1, OREGON_SEND_BURSTS);
     if (!g_rf || !g_rf->transmitBits(bits, bitlen, timing)) {
       Serial.println("ERROR: fallo en transmisión RF");
     }
