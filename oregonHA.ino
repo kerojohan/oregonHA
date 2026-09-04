@@ -46,6 +46,7 @@ void loadLastTemp();
 void saveLastTemp(float tempC);
 void resetWatchdog();
 void delayWithWatchdog(uint32_t ms);
+void maybeScheduledRestart(uint32_t nextSendMs);
 
 
 void setup() {
@@ -197,7 +198,6 @@ void loop() {
   if (USE_DEEP_SLEEP) {
     ESP.restart();
   }
-
   static uint32_t nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
   int32_t waitMs = (int32_t)(nextSendMs - millis());
   if (waitMs > 3) {
@@ -225,6 +225,7 @@ void loop() {
   while ((int32_t)(millis() - nextSendMs) >= 0) {
     nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   }
+  maybeScheduledRestart(nextSendMs);
 }
 
 // -------------------- Funciones --------------------
@@ -308,6 +309,14 @@ void delayWithWatchdog(uint32_t ms) {
     ms -= chunk;
   }
   resetWatchdog();
+}
+
+void maybeScheduledRestart(uint32_t nextSendMs) {
+  if (AUTO_RESTART_HOURS == 0) return;
+  const uint32_t restartMs = AUTO_RESTART_HOURS * 60UL * 60UL * 1000UL;
+  if (millis() < restartMs) return;
+  if ((uint32_t)(nextSendMs - millis()) < 15000UL) return;
+  ESP.restart();
 }
 
 uint32_t getTempPeriodSec() {
@@ -588,10 +597,12 @@ public:
       if (!afterBurst()) return false;
       if (i + 1 < timing.repeats) delayMicroseconds(timing.gap_us);
     }
+    recoverAfterTransmit();
     return true;
   }
 
 protected:
+  virtual void recoverAfterTransmit() {}
   virtual bool beforeBurst() { return true; }
   virtual bool afterBurst() { return true; }
   virtual bool invertData() const { return false; }
@@ -696,6 +707,17 @@ public:
   const char* name() const override { return "CC1101-SPI-ASYNC"; }
 
 protected:
+  void recoverAfterTransmit() override {
+    if (CC1101_RECOVER_EVERY_SENDS == 0) return;
+    if (++m_sendCount % CC1101_RECOVER_EVERY_SENDS != 0) return;
+    strobe(CC1101_SIDLE);
+    configureRadio();
+    setTxPower(CC1101_TX_POWER_DBM);
+    strobe(CC1101_SCAL);
+    delayMicroseconds(1000);
+    strobe(CC1101_SIDLE);
+  }
+
   bool invertData() const override { return CC1101_INVERT_DATA; }
 
   bool beforeBurst() override {
@@ -864,6 +886,7 @@ private:
   int m_sckGpio;
   int m_misoGpio;
   int m_mosiGpio;
+  uint32_t m_sendCount = 0;
 };
 
 static RF_CC1101 g_rfCc1101(TX_GPIO, CC1101_CSN_GPIO, CC1101_SCK_GPIO, CC1101_MISO_GPIO, CC1101_MOSI_GPIO);
