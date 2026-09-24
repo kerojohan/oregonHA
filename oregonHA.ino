@@ -82,15 +82,15 @@ void setup() {
     if (esp_timer_create(&restartTimerArgs, &restartTimer) == ESP_OK) {
       esp_timer_start_once(restartTimer, MAX_BOOT_RUNTIME_SEC * 1000000ULL);
     }
-
-    esp_task_wdt_config_t wdtConfig = {
-      .timeout_ms = WATCHDOG_TIMEOUT_SEC * 1000,
-      .idle_core_mask = 0,
-      .trigger_panic = true
-    };
-    esp_task_wdt_init(&wdtConfig);
-    esp_task_wdt_add(NULL);
   }
+
+  esp_task_wdt_config_t wdtConfig = {
+    .timeout_ms = WATCHDOG_TIMEOUT_SEC * 1000,
+    .idle_core_mask = 0,
+    .trigger_panic = true
+  };
+  esp_task_wdt_init(&wdtConfig);
+  esp_task_wdt_add(NULL);
 
   uint32_t phaseStart = millis();
   while (!initRFBackend()) {
@@ -243,11 +243,13 @@ void loop() {
   int32_t waitMs = (int32_t)(nextSendMs - millis());
   while (waitMs > 100) {
     ArduinoOTA.handle();
+    resetWatchdog();
     uint32_t chunkMs = waitMs > 250 ? 250 : (uint32_t)waitMs;
     vTaskDelay(pdMS_TO_TICKS(chunkMs));
     waitMs = (int32_t)(nextSendMs - millis());
   }
   ArduinoOTA.handle();
+  resetWatchdog();
   while ((int32_t)(nextSendMs - millis()) > 0) {}
 
   if (RF_BACKEND == RF_BACKEND_FS1000A) taskDISABLE_INTERRUPTS();
@@ -383,7 +385,7 @@ void saveLastTemp(float tempC) {
 }
 
 void resetWatchdog() {
-  if (USE_DEEP_SLEEP) esp_task_wdt_reset();
+  esp_task_wdt_reset();
 }
 
 void delayWithWatchdog(uint32_t ms) {

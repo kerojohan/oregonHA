@@ -68,7 +68,7 @@ const uint8_t CC1101_FREQ2_VALUE = 0x10;
 const uint8_t CC1101_FREQ1_VALUE = 0xB0;
 const uint8_t CC1101_FREQ0_VALUE = 0x71;
 const uint32_t CC1101_RECOVER_EVERY_SENDS = 0;
-const uint32_t AUTO_RESTART_HOURS = 0;
+const uint32_t AUTO_RESTART_HOURS = 24;
 
 // -------------------- NTP --------------------
 const char* NTP_SERVER = "pool.ntp.org";
