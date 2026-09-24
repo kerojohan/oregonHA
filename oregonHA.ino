@@ -5,8 +5,8 @@
  */
 
 #include <WiFi.h>
-#include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <ArduinoOTA.h>
 #include <SPI.h>
 #include <Preferences.h>
 #include "esp_task_wdt.h"
@@ -14,6 +14,7 @@
 #include "driver/gpio.h"
 #include "esp_wifi.h"
 #include <time.h>
+#include <sys/time.h>
 #include "config.h"
 
 // -------------------- RTC Memory para persistencia --------------------
@@ -26,7 +27,9 @@ static Preferences g_prefs;
 static bool g_timeOk = false;
 static uint32_t g_tempPeriodSec = 0;
 static portMUX_TYPE g_tempMux = portMUX_INITIALIZER_UNLOCKED;
-static volatile bool g_haTaskStarted = false;
+static volatile bool g_temperatureTaskStarted = false;
+static uint64_t g_nextContinuousEpoch = 0;
+static bool g_continuousPhaseReady = false;
 
 
 // -------------------- Prototipos --------------------
@@ -36,9 +39,10 @@ uint32_t getTempPeriodSec();
 uint64_t align_next_epoch(uint64_t now, uint32_t period_sec);
 void esperarHastaEpoch(uint64_t targetEpoch);
 uint32_t logPhaseMs(const char* name, uint32_t startMs);
-bool obtenerTemperaturaHA(float &tempC);
-void startHaTemperatureTask();
-void haTemperatureTask(void* parameter);
+bool obtenerTemperaturaHTTP(float &tempC);
+void startTemperatureTask();
+void temperatureTask(void* parameter);
+void iniciarOTA();
 bool initRFBackend();
 void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t nib7);
 void entrarDeepSleep(uint64_t tiempoSegundos);
@@ -47,6 +51,10 @@ void saveLastTemp(float tempC);
 void resetWatchdog();
 void delayWithWatchdog(uint32_t ms);
 void maybeScheduledRestart(uint32_t nextSendMs);
+uint64_t currentEpochMs();
+uint64_t loadLastSendEpochMs();
+void saveLastSendEpochMs(uint64_t epochMs);
+uint64_t nextSendEpochMs(uint64_t nowMs, uint64_t lastMs);
 
 
 void setup() {
@@ -57,7 +65,7 @@ void setup() {
   bootCount++;
   Serial.println();
   Serial.println("================================");
-  Serial.println("ESP32-C3 OREGON HA TX");
+  Serial.println("ESP32-C3 OREGON HTTP TX");
   Serial.printf("Boot #%d\n", bootCount);
   Serial.println("================================");
   pinMode(TX_GPIO, OUTPUT);
@@ -101,7 +109,24 @@ void setup() {
   bool wifiOk = conectarWiFi();
   logPhaseMs("WiFi", phaseStart);
   if (!USE_DEEP_SLEEP) {
-    startHaTemperatureTask();
+    iniciarOTA();
+    g_tempPeriodSec = getTempPeriodSec();
+    if (wifiOk) {
+      sincronizarNTP();
+      now = (uint64_t)time(nullptr);
+      g_timeOk = (now > 1600000000ULL);
+    }
+    if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
+      uint64_t nowMs = currentEpochMs();
+      uint64_t lastMs = loadLastSendEpochMs();
+      if (lastMs > nowMs - (uint64_t)g_tempPeriodSec * 1000ULL && lastMs < nowMs) {
+        g_nextContinuousEpoch = (nextSendEpochMs(nowMs, lastMs) + 999ULL) / 1000ULL;
+      } else {
+        g_nextContinuousEpoch = align_next_epoch(now, g_tempPeriodSec);
+      }
+      g_continuousPhaseReady = true;
+    }
+    startTemperatureTask();
     return;
   }
 
@@ -114,6 +139,13 @@ void setup() {
   }
 
   g_tempPeriodSec = getTempPeriodSec();
+  if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
+    uint64_t nowMs = now * 1000ULL;
+    uint64_t lastMs = loadLastSendEpochMs();
+    if (lastMs > nowMs - (uint64_t)g_tempPeriodSec * 1000ULL && lastMs < nowMs) {
+      nextTempEpoch = (nextSendEpochMs(nowMs, lastMs) + 999ULL) / 1000ULL;
+    }
+  }
   if (g_timeOk && nextTempEpoch == 0) nextTempEpoch = align_next_epoch(now, g_tempPeriodSec);
 
   if (g_timeOk) {
@@ -134,8 +166,8 @@ void setup() {
 
   float tempC = NAN;
   phaseStart = millis();
-  bool tempOk = obtenerTemperaturaHA(tempC);
-  logPhaseMs("consulta HA", phaseStart);
+  bool tempOk = obtenerTemperaturaHTTP(tempC);
+  logPhaseMs("consulta HTTP", phaseStart);
   if (tempOk) {
     tempC = roundf(tempC * 10.0f) / 10.0f;
     lastTempC = tempC;
@@ -143,12 +175,12 @@ void setup() {
     saveLastTemp(tempC);
   } else if (lastTempValid) {
     tempC = lastTempC;
-    Serial.println("HA: temperatura no disponible, usando última conocida");
+    Serial.println("Temperatura no disponible, usando última conocida");
   } else {
     tempC = OREGON_BOOT_TEMP_C;
     lastTempC = tempC;
     lastTempValid = true;
-    Serial.println("HA: temperatura no disponible y sin histórico, usando OREGON_BOOT_TEMP_C");
+    Serial.println("Temperatura no disponible y sin histórico, usando OREGON_BOOT_TEMP_C");
   }
 
   now = (uint64_t)time(nullptr);
@@ -175,6 +207,7 @@ void setup() {
 
   if (g_timeOk) {
     nextTempEpoch += g_tempPeriodSec;
+    if (OREGON_PERSIST_TX_PHASE) saveLastSendEpochMs(currentEpochMs());
   }
 
   if (USE_DEEP_SLEEP) {
@@ -195,16 +228,29 @@ void setup() {
 }
 
 void loop() {
+  ArduinoOTA.handle();
   if (USE_DEEP_SLEEP) {
     ESP.restart();
   }
   static uint32_t nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
-  int32_t waitMs = (int32_t)(nextSendMs - millis());
-  if (waitMs > 3) {
-    vTaskDelay(pdMS_TO_TICKS(waitMs - 2));
+  static bool phaseInitialized = false;
+  if (!phaseInitialized && g_continuousPhaseReady && g_timeOk) {
+    uint64_t nowEpoch = (uint64_t)time(nullptr);
+    int64_t waitSec = (int64_t)g_nextContinuousEpoch - (int64_t)nowEpoch;
+    nextSendMs = millis() + (uint32_t)(waitSec > 0 ? waitSec * 1000LL : 1);
+    phaseInitialized = true;
   }
-  if (RF_BACKEND == RF_BACKEND_FS1000A) taskDISABLE_INTERRUPTS();
+  int32_t waitMs = (int32_t)(nextSendMs - millis());
+  while (waitMs > 100) {
+    ArduinoOTA.handle();
+    uint32_t chunkMs = waitMs > 250 ? 250 : (uint32_t)waitMs;
+    vTaskDelay(pdMS_TO_TICKS(chunkMs));
+    waitMs = (int32_t)(nextSendMs - millis());
+  }
+  ArduinoOTA.handle();
   while ((int32_t)(nextSendMs - millis()) > 0) {}
+
+  if (RF_BACKEND == RF_BACKEND_FS1000A) taskDISABLE_INTERRUPTS();
 
   float tempC = NAN;
   bool tempValid = false;
@@ -218,12 +264,26 @@ void loop() {
     tempC = OREGON_BOOT_TEMP_C;
   }
 
+  bool wifiStoppedForRf = false;
+  if (RF_BACKEND == RF_BACKEND_CC1101 && WiFi.status() == WL_CONNECTED) {
+    esp_wifi_stop();
+    wifiStoppedForRf = true;
+    delay(20);
+  }
+
   Serial.println("\n--- Enviando Oregon ---");
   sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  if (wifiStoppedForRf) {
+    esp_wifi_start();
+    WiFi.reconnect();
+  }
   if (RF_BACKEND == RF_BACKEND_FS1000A) taskENABLE_INTERRUPTS();
   nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   while ((int32_t)(millis() - nextSendMs) >= 0) {
     nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
+  }
+  if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
+    saveLastSendEpochMs(currentEpochMs());
   }
   maybeScheduledRestart(nextSendMs);
 }
@@ -278,6 +338,32 @@ bool sincronizarNTP() {
 
   Serial.println("\nERROR: No se pudo obtener la hora NTP");
   return false;
+}
+
+uint64_t currentEpochMs() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)tv.tv_usec / 1000ULL;
+}
+
+uint64_t loadLastSendEpochMs() {
+  g_prefs.begin("oregon", true);
+  uint64_t epochMs = g_prefs.getULong64("last_tx_ms", 0);
+  g_prefs.end();
+  return epochMs;
+}
+
+void saveLastSendEpochMs(uint64_t epochMs) {
+  g_prefs.begin("oregon", false);
+  g_prefs.putULong64("last_tx_ms", epochMs);
+  g_prefs.end();
+}
+
+uint64_t nextSendEpochMs(uint64_t nowMs, uint64_t lastMs) {
+  const uint64_t periodMs = OREGON_CONTINUOUS_PERIOD_MS;
+  uint64_t nextMs = lastMs + periodMs;
+  while (nextMs <= nowMs + 50ULL) nextMs += periodMs;
+  return nextMs;
 }
 
 void loadLastTemp() {
@@ -940,22 +1026,34 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
   }
 }
 
-void startHaTemperatureTask() {
-  if (g_haTaskStarted) return;
-  BaseType_t ok = xTaskCreatePinnedToCore(haTemperatureTask, "ha_temp", 8192, nullptr, 1, nullptr, 0);
+void startTemperatureTask() {
+  if (g_temperatureTaskStarted) return;
+  BaseType_t ok = xTaskCreatePinnedToCore(temperatureTask, "temperature", 8192, nullptr, 1, nullptr, 0);
   if (ok == pdPASS) {
-    g_haTaskStarted = true;
+    g_temperatureTaskStarted = true;
   } else {
-    Serial.println("HA: no se pudo crear tarea separada");
+    Serial.println("Temperatura: no se pudo crear tarea separada");
   }
 }
 
-void haTemperatureTask(void* parameter) {
+void iniciarOTA() {
+  ArduinoOTA.setHostname("oregon-http");
+#ifdef SECRET_OTA_PASSWORD
+  ArduinoOTA.setPassword(SECRET_OTA_PASSWORD);
+#endif
+  ArduinoOTA.onStart([]() { Serial.println("OTA: inicio"); });
+  ArduinoOTA.onEnd([]() { Serial.println("OTA: fin"); });
+  ArduinoOTA.onError([](ota_error_t error) { Serial.printf("OTA: error %u\n", (unsigned)error); });
+  ArduinoOTA.begin();
+  Serial.printf("OTA preparada en %s\n", WiFi.localIP().toString().c_str());
+}
+
+void temperatureTask(void* parameter) {
   (void)parameter;
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) conectarWiFi();
     float tempC = NAN;
-    if (obtenerTemperaturaHA(tempC)) {
+    if (obtenerTemperaturaHTTP(tempC)) {
       tempC = roundf(tempC * 10.0f) / 10.0f;
       portENTER_CRITICAL(&g_tempMux);
       lastTempC = tempC;
@@ -967,63 +1065,42 @@ void haTemperatureTask(void* parameter) {
   }
 }
 
-bool obtenerTemperaturaHA(float &tempC) {
+bool obtenerTemperaturaHTTP(float &tempC) {
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("HA: WiFi no conectado");
+    Serial.println("Temperatura: WiFi no conectado");
     return false;
   }
 
-  if (!HA_TOKEN || strlen(HA_TOKEN) == 0 || !HA_TEMP_ENTITY_ID || strlen(HA_TEMP_ENTITY_ID) == 0) {
-    Serial.println("HA: Token o entity_id no configurado");
-    return false;
-  }
-
-  String url = String(HA_URL) + "/api/states/" + HA_TEMP_ENTITY_ID;
-  Serial.printf("\n--- Leyendo temperatura HA ---\nGET %s\n", url.c_str());
+  Serial.printf("\n--- Leyendo temperatura HTTP ---\nGET %s\n", TEMPERATURE_URL);
 
   HTTPClient http;
-  http.setConnectTimeout(3000);
-  http.setTimeout(3000);
-  http.begin(url);
-  http.addHeader("Authorization", String("Bearer ") + HA_TOKEN);
-  http.addHeader("Content-Type", "application/json");
+  http.setConnectTimeout(TEMPERATURE_HTTP_TIMEOUT_MS);
+  http.setTimeout(TEMPERATURE_HTTP_TIMEOUT_MS);
+  if (!http.begin(TEMPERATURE_URL)) {
+    Serial.println("Temperatura: URL inválida");
+    return false;
+  }
 
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
-    Serial.printf("HA HTTP error: %d\n", code);
+    Serial.printf("Temperatura HTTP error: %d\n", code);
     http.end();
     return false;
   }
 
   String payload = http.getString();
   http.end();
-
-  StaticJsonDocument<512> doc;
-  DeserializationError err = deserializeJson(doc, payload);
-  if (err) {
-    Serial.printf("HA JSON error: %s\n", err.c_str());
-    return false;
-  }
-
-  const char* state = doc["state"];
-  if (!state) {
-    Serial.println("HA: state vacío");
-    return false;
-  }
-  if (!strcmp(state, "unknown") || !strcmp(state, "unavailable")) {
-    Serial.printf("HA: state=%s\n", state);
-    return false;
-  }
+  payload.trim();
 
   char* endPtr = nullptr;
-  float value = strtof(state, &endPtr);
-  if (endPtr == state || *endPtr != '\0' || !isfinite(value)) {
-    Serial.printf("HA: state no numérico: %s\n", state);
+  float value = strtof(payload.c_str(), &endPtr);
+  if (endPtr == payload.c_str() || *endPtr != '\0' || !isfinite(value)) {
+    Serial.printf("Temperatura no numérica: %s\n", payload.c_str());
     return false;
   }
 
   tempC = value;
-  Serial.printf("HA: temperatura=%.2f C\n", tempC);
+  Serial.printf("Temperatura=%.2f C\n", tempC);
   return true;
 }
 

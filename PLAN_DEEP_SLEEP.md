@@ -11,14 +11,14 @@ Reducir bloqueos entre emisiones usando deep sleep sin perder el slot Oregon de 
    - init RF
    - WiFi
    - NTP
-   - consulta HA
+   - consulta HTTP de temperatura
    - transmisión RF completa
 2. Activar `USE_DEEP_SLEEP=true`.
 3. Mantener `nextTempEpoch` en RTC y alinear los envíos a `OREGON_CONTINUOUS_PERIOD_SEC = 43`.
 4. Despertar antes del slot con `TEMP_PREP_SEC`; empezar con 25-30 s, no 20 s.
 5. Emitir siempre:
-   - si HA responde, usar temperatura nueva
-   - si HA falla, usar última temperatura válida persistida
+   - si el endpoint HTTP responde, usar temperatura nueva
+   - si el endpoint HTTP falla, usar última temperatura válida persistida
    - si no hay histórico, usar `OREGON_BOOT_TEMP_C`
 6. Si el arranque llega tarde más de `OREGON_LATE_SEND_GRACE_SEC`, saltar al siguiente slot en vez de emitir fuera de ventana.
 7. Después de emitir:
@@ -46,4 +46,4 @@ Reducir bloqueos entre emisiones usando deep sleep sin perder el slot Oregon de 
 
 - El SDR decodifica tramas válidas cada 43 s.
 - BAR206 no muestra `--` durante una prueba larga.
-- El ESP32 se recupera solo ante fallo de WiFi, HA o CC1101.
+- El ESP32 se recupera solo ante fallo de WiFi, endpoint HTTP o CC1101.

@@ -1,10 +1,19 @@
 #include <Arduino.h>
 #include <SPI.h>
 
-static const int CC1101_SCK_GPIO = 6;
-static const int CC1101_MISO_GPIO = 5;
-static const int CC1101_MOSI_GPIO = 7;
-static const int CC1101_CSN_GPIO = 10;
+static const int PIN_SETS[][4] = {
+  {6, 5, 7, 10},
+  {4, 5, 7, 10},
+  {6, 2, 7, 10},
+  {6, 3, 7, 10},
+  {6, 8, 7, 10},
+  {6, 9, 7, 10},
+  {18, 19, 23, 5},
+};
+static int CC1101_SCK_GPIO = 6;
+static int CC1101_MISO_GPIO = 5;
+static int CC1101_MOSI_GPIO = 7;
+static int CC1101_CSN_GPIO = 10;
 static const uint32_t CC1101_SPI_HZ = 100000;
 
 static const uint8_t CC1101_IOCFG0    = 0x02;
@@ -138,32 +147,32 @@ void setup() {
   Serial.println("CC1101 SPI DIAG");
   Serial.println("================================");
 
-  pinMode(CC1101_CSN_GPIO, OUTPUT);
-  digitalWrite(CC1101_CSN_GPIO, HIGH);
-  pinMode(CC1101_MISO_GPIO, INPUT);
+  for (size_t i = 0; i < sizeof(PIN_SETS) / sizeof(PIN_SETS[0]); ++i) {
+    CC1101_SCK_GPIO = PIN_SETS[i][0];
+    CC1101_MISO_GPIO = PIN_SETS[i][1];
+    CC1101_MOSI_GPIO = PIN_SETS[i][2];
+    CC1101_CSN_GPIO = PIN_SETS[i][3];
+    Serial.printf("\nPINSET SCK=%d MISO=%d MOSI=%d CSN=%d\n", CC1101_SCK_GPIO, CC1101_MISO_GPIO, CC1101_MOSI_GPIO, CC1101_CSN_GPIO);
+    pinMode(CC1101_CSN_GPIO, OUTPUT);
+    digitalWrite(CC1101_CSN_GPIO, HIGH);
+    pinMode(CC1101_MISO_GPIO, INPUT_PULLUP);
+    g_spi.end();
+    g_spi.begin(CC1101_SCK_GPIO, CC1101_MISO_GPIO, CC1101_MOSI_GPIO, CC1101_CSN_GPIO);
 
-  g_spi.begin(CC1101_SCK_GPIO, CC1101_MISO_GPIO, CC1101_MOSI_GPIO, CC1101_CSN_GPIO);
+    bool resetOk = resetCC1101();
+    Serial.printf("reset: %s\n", resetOk ? "OK" : "FAIL");
+    Serial.printf("spi_hz: %u\n", CC1101_SPI_HZ);
 
-  const bool resetOk = resetCC1101();
-  Serial.printf("reset: %s\n", resetOk ? "OK" : "FAIL");
-  Serial.printf("spi_hz: %lu\n", (unsigned long)CC1101_SPI_HZ);
-
-  printRegister("PARTNUM", CC1101_PARTNUM, true);
-  printRegister("VERSION", CC1101_VERSION, true);
-  printRegister("MARCSTATE", CC1101_MARCSTATE, true);
-  printRegister("IOCFG0", CC1101_IOCFG0, false);
-
-  uint8_t writeStatus = 0;
-  const bool writeOk = writeConfigReg(CC1101_PKTCTRL0, 0x32, writeStatus);
-  Serial.printf("WRITE PKTCTRL0=0x32: %s status=0x%02X\n", writeOk ? "OK" : "FAIL", writeStatus);
-  printRegister("PKTCTRL0(after write)", CC1101_PKTCTRL0, false);
-
-  for (int i = 0; i < 3; ++i) {
-    Serial.printf("repeat #%d\n", i + 1);
     printRegister("PARTNUM", CC1101_PARTNUM, true);
     printRegister("VERSION", CC1101_VERSION, true);
     printRegister("MARCSTATE", CC1101_MARCSTATE, true);
-    delay(200);
+    printRegister("IOCFG0", CC1101_IOCFG0, false);
+
+    uint8_t writeStatus = 0;
+    const bool writeOk = writeConfigReg(CC1101_PKTCTRL0, 0x32, writeStatus);
+    Serial.printf("WRITE PKTCTRL0=0x32: %s status=0x%02X\n", writeOk ? "OK" : "FAIL", writeStatus);
+    printRegister("PKTCTRL0(after write)", CC1101_PKTCTRL0, false);
+    delay(500);
   }
 }
 

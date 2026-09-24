@@ -17,13 +17,9 @@ const bool CONTINUOUS_REUSE_LAST_TEMP = true;
 const uint32_t WATCHDOG_TIMEOUT_SEC = 15;
 const uint32_t MAX_BOOT_RUNTIME_SEC = 75;
 
-// -------------------- Home Assistant REST --------------------
-const char* HA_URL = "http://192.168.1.39:8123";
-#ifndef SECRET_HA_TOKEN
-#define SECRET_HA_TOKEN ""
-#endif
-const char* HA_TOKEN = SECRET_HA_TOKEN;
-const char* HA_TEMP_ENTITY_ID = "sensor.bth01_9e69_temperature";
+// -------------------- Fuente de temperatura HTTP --------------------
+const char* TEMPERATURE_URL = "http://192.168.1.230:8080/";
+const uint16_t TEMPERATURE_HTTP_TIMEOUT_MS = 3000;
 
 // -------------------- Temperatura (prep antes del envío RF) --------------------
 const uint32_t TEMP_PREP_SEC = 35;
@@ -41,15 +37,16 @@ const int TX_GPIO = 4;  // CC1101 GDO0
 const uint8_t OREGON_CHANNEL = 4;
 const uint8_t OREGON_DEVICE_ID = 255;
 const uint8_t OREGON_ROLLING_CODE = 0x2;
-const uint16_t OREGON_HIGH_US = 496;
-const uint16_t OREGON_LOW_US  = 480;
-const uint16_t OREGON_GAP_US  = 9290;
+const uint16_t OREGON_HIGH_US = 471;
+const uint16_t OREGON_LOW_US  = 506;
+const uint16_t OREGON_GAP_US  = 8714;
 const uint8_t OREGON_FRAME_REPEATS = 2;
-const uint8_t OREGON_SEND_BURSTS = 1;
-const uint16_t OREGON_BURST_GAP_MS = 0;
+const uint8_t OREGON_SEND_BURSTS = 2;
+const uint16_t OREGON_BURST_GAP_MS = 9000;
 const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
 const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
 const uint32_t OREGON_CONTINUOUS_PERIOD_MS = 43011;
+const bool OREGON_PERSIST_TX_PHASE = true;
 const bool OREGON_SEND_IMMEDIATELY = false;
 const bool OREGON_SEND_BOOT_FRAME = false;
 const float OREGON_BOOT_TEMP_C = 21.0f;
@@ -70,7 +67,7 @@ const uint16_t CC1101_STX_SETTLE_US = 150;
 const uint8_t CC1101_FREQ2_VALUE = 0x10;
 const uint8_t CC1101_FREQ1_VALUE = 0xB0;
 const uint8_t CC1101_FREQ0_VALUE = 0x71;
-const uint32_t CC1101_RECOVER_EVERY_SENDS = 500;
+const uint32_t CC1101_RECOVER_EVERY_SENDS = 0;
 const uint32_t AUTO_RESTART_HOURS = 0;
 
 // -------------------- NTP --------------------

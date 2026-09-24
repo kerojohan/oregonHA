@@ -1,6 +1,6 @@
 # oregonHA
 
-Proyecto derivado de `hx711-2` para leer temperatura desde Home Assistant y emitirla por RF (Oregon) con ESP32-WROOM + CC1101 o FS1000A.
+Proyecto derivado de `hx711-2` para leer temperatura desde un endpoint HTTP y emitirla por RF (Oregon) con ESP32-WROOM + CC1101 o FS1000A.
 
 ## Archivos
 - `oregonHA.ino`
@@ -9,11 +9,11 @@ Proyecto derivado de `hx711-2` para leer temperatura desde Home Assistant y emit
 - `secrets.h.example`
 
 ## Notas
-- Define `SECRET_HA_TOKEN` en `secrets.h`.
-- Ajusta `HA_TEMP_ENTITY_ID` en `config.h`.
+- Configura `TEMPERATURE_URL` en `config.h`; el endpoint debe devolver únicamente un número, por ejemplo `23.4`.
+- Ajusta `TEMPERATURE_HTTP_TIMEOUT_MS` si el servidor necesita más tiempo.
 - Para la posición física 3 del THN132N/BAR206 usa `OREGON_CHANNEL = 4`.
 - La emulación validada en pantalla usa `OREGON_DEVICE_ID = 255` y corrección R12 `0x9E1` para `channel=4`.
-- Si HA no responde a tiempo reutiliza la última temperatura válida persistida.
+- Si el endpoint HTTP no responde a tiempo reutiliza la última temperatura válida persistida.
 
 ## Perfil ESP32-WROOM + CC1101 validado
 
@@ -31,11 +31,12 @@ Valores activos en `config.h`:
 | `CC1101_PKTCTRL0_VALUE` | `0x32` | Modo TX asíncrono validado. |
 | `CC1101_ASYNC_DATA_RATE_BPS` | 2000 | Perfil ganador del barrido. |
 | `CC1101_FREQ*` | `0x10B071` | Frecuencia nominal 433.920 MHz; rtl_433 mide ~433.971-433.978 MHz. |
-| `OREGON_HIGH_US` | 496 µs | Timing Oregon base para CC1101. |
-| `OREGON_LOW_US` | 480 µs | Timing Oregon base para CC1101. |
-| `OREGON_GAP_US` | 9290 µs | Gap físico objetivo BAR206. |
+| `OREGON_HIGH_US` | 471 µs | Duración alta Manchester medida/ajustada contra capturas BAR206. |
+| `OREGON_LOW_US` | 506 µs | Duración baja Manchester medida/ajustada contra capturas BAR206. |
+| `OREGON_GAP_US` | 8714 µs | Separación entre frames dentro de la ráfaga. |
+| `OREGON_BURST_GAP_MS` | 9000 ms | Separación entre ráfagas dentro del slot. |
 | `OREGON_CONTINUOUS_PERIOD_MS` | 43011 ms | Cadencia observada como 43.0 s en rtl_433. |
-| `CC1101_RECOVER_EVERY_SENDS` | 500 | Recuperación suave del CC1101 cada ~6 h, después del envío. |
+| `CC1101_RECOVER_EVERY_SENDS` | 0 | Recuperación suave del CC1101 desactivada. |
 | `AUTO_RESTART_HOURS` | 0 | Reinicio ESP desactivado; no fue buena estrategia para BAR206. |
 
 Cableado:
@@ -57,7 +58,7 @@ Comprobación recomendada tras flashear:
 rtl_433 -R 12 -M level -M time:iso -f 433920000 -s 250k -g 0 -F json -T 300s
 ```
 
-No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criterio esperado: `Oregon-THN132N id=255 ch=4`, temperatura HA, frecuencia medida ~433.971-433.978 MHz, SNR > 9 dB y deltas de 43 s.
+No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criterio esperado: `Oregon-THN132N id=255 ch=4`, temperatura del endpoint HTTP, frecuencia medida ~433.971-433.978 MHz, SNR > 9 dB y deltas de 43 s.
 
 ## Pruebas realizadas
 
