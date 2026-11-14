@@ -8,6 +8,10 @@ Proyecto derivado de `hx711-2` para leer temperatura desde un endpoint HTTP y em
 - `secrets.h`
 - `secrets.h.example`
 
+## Identidad de red
+- El emisor Oregon anuncia OTA/mDNS como `oregon-http.local`; el 24/09/2026 se resolvió en `192.168.1.52` (MAC `a0:b7:65:2c:06:28`).
+- `192.168.1.73` / `esp32-traster-lora-receiver` es el receptor de alarma LoRa, no este emisor. No usarlo para OTA ni pruebas del Oregon.
+
 ## Notas
 - Configura `TEMPERATURE_URL` en `config.h`; el endpoint debe devolver únicamente un número, por ejemplo `23.4`.
 - Ajusta `TEMPERATURE_HTTP_TIMEOUT_MS` si el servidor necesita más tiempo.

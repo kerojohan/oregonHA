@@ -1,2 +1,6 @@
 secrets.h
 rtl433_*.log
+build/
+__pycache__/
+*.pyc
+monitor_runs/

@@ -28,8 +28,13 @@ static bool g_timeOk = false;
 static uint32_t g_tempPeriodSec = 0;
 static portMUX_TYPE g_tempMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool g_temperatureTaskStarted = false;
-static uint64_t g_nextContinuousEpoch = 0;
+static TaskHandle_t g_temperatureTaskHandle = nullptr;
+static uint64_t g_nextContinuousEpochMs = 0;
+static uint64_t g_phaseAnchorMs = 0;
 static bool g_continuousPhaseReady = false;
+static bool g_continuousAnchorValid = false;
+static bool g_otaReady = false;
+static volatile bool g_otaUpdating = false;
 
 
 // -------------------- Prototipos --------------------
@@ -48,13 +53,17 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
 void entrarDeepSleep(uint64_t tiempoSegundos);
 void loadLastTemp();
 void saveLastTemp(float tempC);
+void printPersistentDiagnostics();
+void recordRfFailure(uint8_t code, uint8_t marcstate);
 void resetWatchdog();
+void serviceOTA();
 void delayWithWatchdog(uint32_t ms);
 void maybeScheduledRestart(uint32_t nextSendMs);
 uint64_t currentEpochMs();
 uint64_t loadLastSendEpochMs();
 void saveLastSendEpochMs(uint64_t epochMs);
 uint64_t nextSendEpochMs(uint64_t nowMs, uint64_t lastMs);
+uint64_t nextPhaseSlotMs(uint64_t nowMs, uint64_t anchorMs);
 
 
 void setup() {
@@ -68,6 +77,7 @@ void setup() {
   Serial.println("ESP32-C3 OREGON HTTP TX");
   Serial.printf("Boot #%d\n", bootCount);
   Serial.println("================================");
+  printPersistentDiagnostics();
   pinMode(TX_GPIO, OUTPUT);
   digitalWrite(TX_GPIO, LOW);
 
@@ -119,10 +129,15 @@ void setup() {
     if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
       uint64_t nowMs = currentEpochMs();
       uint64_t lastMs = loadLastSendEpochMs();
-      if (lastMs > nowMs - (uint64_t)g_tempPeriodSec * 1000ULL && lastMs < nowMs) {
-        g_nextContinuousEpoch = (nextSendEpochMs(nowMs, lastMs) + 999ULL) / 1000ULL;
+      uint64_t anchorMs = OREGON_PHASE_REFERENCE_MS != 0 ? OREGON_PHASE_REFERENCE_MS : lastMs;
+      if (anchorMs > 0 && anchorMs < nowMs) {
+        g_phaseAnchorMs = anchorMs;
+        g_nextContinuousEpochMs = nextPhaseSlotMs(nowMs, g_phaseAnchorMs);
+        g_continuousAnchorValid = true;
       } else {
-        g_nextContinuousEpoch = align_next_epoch(now, g_tempPeriodSec);
+        g_phaseAnchorMs = 0;
+        g_nextContinuousEpochMs = nowMs;
+        g_continuousAnchorValid = false;
       }
       g_continuousPhaseReady = true;
     }
@@ -228,21 +243,37 @@ void setup() {
 }
 
 void loop() {
-  ArduinoOTA.handle();
+  serviceOTA();
   if (USE_DEEP_SLEEP) {
     ESP.restart();
   }
   static uint32_t nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
   static bool phaseInitialized = false;
+  static bool recoveryFramePending = false;
+  static bool recoveryFrameSent = false;
   if (!phaseInitialized && g_continuousPhaseReady && g_timeOk) {
-    uint64_t nowEpoch = (uint64_t)time(nullptr);
-    int64_t waitSec = (int64_t)g_nextContinuousEpoch - (int64_t)nowEpoch;
-    nextSendMs = millis() + (uint32_t)(waitSec > 0 ? waitSec * 1000LL : 1);
+    if (g_continuousAnchorValid) {
+      const uint64_t nowMs = currentEpochMs();
+      const int64_t waitMs = (int64_t)g_nextContinuousEpochMs - (int64_t)nowMs;
+      nextSendMs = millis() + (uint32_t)(waitMs > 0 ? waitMs : 1);
+      phaseInitialized = true;
+    } else if (OREGON_SEND_IMMEDIATELY) {
+      recoveryFramePending = true;
+      phaseInitialized = true;
+    }
+  }
+  if (recoveryFramePending) {
+    nextSendMs = millis();
+    recoveryFramePending = false;
+    recoveryFrameSent = true;
+  }
+  if (!phaseInitialized && !g_continuousPhaseReady && OREGON_SEND_IMMEDIATELY) {
+    recoveryFramePending = true;
     phaseInitialized = true;
   }
   int32_t waitMs = (int32_t)(nextSendMs - millis());
   while (waitMs > 100) {
-    ArduinoOTA.handle();
+    serviceOTA();
     resetWatchdog();
     uint32_t chunkMs = waitMs > 250 ? 250 : (uint32_t)waitMs;
     vTaskDelay(pdMS_TO_TICKS(chunkMs));
@@ -285,8 +316,15 @@ void loop() {
     nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   }
   if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
-    saveLastSendEpochMs(currentEpochMs());
+    if (recoveryFrameSent && g_continuousAnchorValid) {
+      const uint64_t nowMs = currentEpochMs();
+      const int64_t waitMs = (int64_t)g_nextContinuousEpochMs - (int64_t)nowMs;
+      nextSendMs = millis() + (uint32_t)(waitMs > 0 ? waitMs : 1);
+    } else {
+      saveLastSendEpochMs(currentEpochMs());
+    }
   }
+  recoveryFrameSent = false;
   maybeScheduledRestart(nextSendMs);
 }
 
@@ -368,6 +406,15 @@ uint64_t nextSendEpochMs(uint64_t nowMs, uint64_t lastMs) {
   return nextMs;
 }
 
+uint64_t nextPhaseSlotMs(uint64_t nowMs, uint64_t anchorMs) {
+  const uint64_t periodMs = OREGON_CONTINUOUS_PERIOD_MS;
+  const uint64_t referenceMs = OREGON_PHASE_REFERENCE_MS != 0 ? OREGON_PHASE_REFERENCE_MS : anchorMs;
+  if (referenceMs == 0 || nowMs <= referenceMs) return referenceMs;
+  const uint64_t elapsedMs = nowMs - referenceMs;
+  const uint64_t slots = elapsedMs / periodMs + 1ULL;
+  return referenceMs + slots * periodMs;
+}
+
 void loadLastTemp() {
   g_prefs.begin("oregon", true);
   lastTempValid = g_prefs.getBool("valid", lastTempValid);
@@ -384,18 +431,47 @@ void saveLastTemp(float tempC) {
   g_prefs.end();
 }
 
+void printPersistentDiagnostics() {
+  g_prefs.begin("oregon", true);
+  const uint32_t failures = g_prefs.getUInt("rf_failures", 0);
+  const uint8_t code = g_prefs.getUChar("rf_fail_code", 0);
+  const uint8_t marcstate = g_prefs.getUChar("rf_fail_marc", 0);
+  const uint64_t whenMs = g_prefs.getULong64("rf_fail_ms", 0);
+  g_prefs.end();
+  Serial.printf("Diag reset=%d rf_failures=%lu last_rf_code=%u last_marc=0x%02X last_rf_ms=%llu\n",
+                (int)esp_reset_reason(), (unsigned long)failures, code, marcstate, whenMs);
+}
+
+void recordRfFailure(uint8_t code, uint8_t marcstate) {
+  g_prefs.begin("oregon", false);
+  const uint32_t failures = g_prefs.getUInt("rf_failures", 0) + 1;
+  g_prefs.putUInt("rf_failures", failures);
+  g_prefs.putUChar("rf_fail_code", code);
+  g_prefs.putUChar("rf_fail_marc", marcstate);
+  g_prefs.putULong64("rf_fail_ms", currentEpochMs());
+  g_prefs.end();
+}
+
 void resetWatchdog() {
-  esp_task_wdt_reset();
+  if (esp_task_wdt_status(NULL) == ESP_OK) {
+    esp_task_wdt_reset();
+  }
+}
+
+void serviceOTA() {
+  if (g_otaReady) ArduinoOTA.handle();
 }
 
 void delayWithWatchdog(uint32_t ms) {
-  const uint32_t stepMs = 1000;
+  const uint32_t stepMs = 20;
   while (ms > 0) {
+    serviceOTA();
     resetWatchdog();
     uint32_t chunk = ms > stepMs ? stepMs : ms;
     delay(chunk);
     ms -= chunk;
   }
+  serviceOTA();
   resetWatchdog();
 }
 
@@ -647,7 +723,10 @@ public:
   }
 
   bool transmitBits(const uint8_t* bitstream, int bitlen, const RFTiming& timing) override {
-    if (!m_txChan || !m_copyEncoder || !bitstream || bitlen <= 0) return false;
+    if (!m_txChan || !m_copyEncoder || !bitstream || bitlen <= 0) {
+      recordRfFailure(1, 0);
+      return false;
+    }
 
     rmt_symbol_word_t items[512];
     if (bitlen > (int)(sizeof(items) / sizeof(items[0]))) return false;
@@ -670,19 +749,33 @@ public:
 
     delayMicroseconds(timing.gap_us);
     for (uint8_t i = 0; i < timing.repeats; ++i) {
-      if (!beforeBurst()) return false;
+      if (!beforeBurst()) {
+        recordRfFailure(2, 0);
+        recoverAfterFailure();
+        return false;
+      }
       rmt_transmit_config_t tx_cfg = {
         .loop_count = 0
       };
       if (rmt_transmit(m_txChan, m_copyEncoder, items, bitlen * sizeof(rmt_symbol_word_t), &tx_cfg) != ESP_OK) {
+        recordRfFailure(3, 0);
         afterBurst();
+        recoverAfterFailure();
         return false;
       }
-      if (rmt_tx_wait_all_done(m_txChan, -1) != ESP_OK) {
+      if (rmt_tx_wait_all_done(m_txChan, 2000) != ESP_OK) {
+        recordRfFailure(4, 0);
+        rmt_disable(m_txChan);
+        rmt_enable(m_txChan);
         afterBurst();
+        recoverAfterFailure();
         return false;
       }
-      if (!afterBurst()) return false;
+      if (!afterBurst()) {
+        recordRfFailure(5, 0);
+        recoverAfterFailure();
+        return false;
+      }
       if (i + 1 < timing.repeats) delayMicroseconds(timing.gap_us);
     }
     recoverAfterTransmit();
@@ -693,6 +786,7 @@ protected:
   virtual void recoverAfterTransmit() {}
   virtual bool beforeBurst() { return true; }
   virtual bool afterBurst() { return true; }
+  virtual void recoverAfterFailure() {}
   virtual bool invertData() const { return false; }
 
   int m_dataGpio;
@@ -724,10 +818,14 @@ static const uint8_t CC1101_MDMCFG2  = 0x12;
 static const uint8_t CC1101_DEVIATN  = 0x15;
 static const uint8_t CC1101_MCSM0    = 0x18;
 static const uint8_t CC1101_FREND0   = 0x22;
+static const uint8_t CC1101_PARTNUM  = 0x30;
+static const uint8_t CC1101_VERSION  = 0x31;
+static const uint8_t CC1101_MARCSTATE = 0x35;
 static const uint8_t CC1101_PATABLE  = 0x3E;
 
 static const uint8_t CC1101_WRITE_BURST = 0x40;
 static const uint8_t CC1101_READ_SINGLE = 0x80;
+static const uint8_t CC1101_READ_BURST = 0xC0;
 static const uint8_t CC1101_SRES = 0x30;
 static const uint8_t CC1101_SCAL = 0x33;
 static const uint8_t CC1101_STX = 0x35;
@@ -813,6 +911,18 @@ protected:
     if (!strobe(CC1101_SFTX)) return false;
     if (!strobe(CC1101_STX)) return false;
     delayMicroseconds(CC1101_STX_SETTLE_US);
+    uint8_t state = 0;
+    const uint32_t txStart = micros();
+    do {
+      state = readStatusReg(CC1101_MARCSTATE) & 0x1F;
+      if (state == 0x13) break;
+      delayMicroseconds(100);
+    } while ((micros() - txStart) < 3000);
+    if (state != 0x13) {
+      Serial.printf("CC1101: TX no confirmado, MARCSTATE=0x%02X\n", state);
+      recordRfFailure(6, state);
+      return false;
+    }
     resetWatchdog();
     return true;
   }
@@ -821,7 +931,18 @@ protected:
     return strobe(CC1101_SIDLE);
   }
 
-private:
+  void recoverAfterFailure() override {
+    Serial.printf("CC1101: recuperando tras fallo RF, MARCSTATE=0x%02X\n",
+                  readStatusReg(CC1101_MARCSTATE) & 0x1F);
+    if (!reset()) return;
+    configureRadio();
+    setTxPower(CC1101_TX_POWER_DBM);
+    strobe(CC1101_SCAL);
+    delayWithWatchdog(2);
+    strobe(CC1101_SIDLE);
+  }
+
+ private:
   bool select() {
     digitalWrite(m_csnGpio, LOW);
     return waitMisoLow();
@@ -870,13 +991,21 @@ private:
   }
 
   uint8_t readReg(uint8_t addr) {
+    return readRegWithFlags(addr, CC1101_READ_SINGLE);
+  }
+
+  uint8_t readStatusReg(uint8_t addr) {
+    return readRegWithFlags(addr, CC1101_READ_BURST);
+  }
+
+  uint8_t readRegWithFlags(uint8_t addr, uint8_t flags) {
     if (!select()) {
       Serial.printf("CC1101: timeout SPI read reg 0x%02X\n", addr);
       deselect();
       return 0;
     }
     m_spi.beginTransaction(m_spiSettings);
-    m_spi.transfer(addr | CC1101_READ_SINGLE);
+    m_spi.transfer(addr | flags);
     const uint8_t value = m_spi.transfer(0x00);
     m_spi.endTransaction();
     deselect();
@@ -1030,7 +1159,7 @@ void sendOregonFrame(float temp_c, uint8_t channel, uint8_t device_id, uint8_t n
 
 void startTemperatureTask() {
   if (g_temperatureTaskStarted) return;
-  BaseType_t ok = xTaskCreatePinnedToCore(temperatureTask, "temperature", 8192, nullptr, 1, nullptr, 0);
+  BaseType_t ok = xTaskCreatePinnedToCore(temperatureTask, "temperature", 8192, nullptr, 1, &g_temperatureTaskHandle, 0);
   if (ok == pdPASS) {
     g_temperatureTaskStarted = true;
   } else {
@@ -1043,16 +1172,34 @@ void iniciarOTA() {
 #ifdef SECRET_OTA_PASSWORD
   ArduinoOTA.setPassword(SECRET_OTA_PASSWORD);
 #endif
-  ArduinoOTA.onStart([]() { Serial.println("OTA: inicio"); });
-  ArduinoOTA.onEnd([]() { Serial.println("OTA: fin"); });
-  ArduinoOTA.onError([](ota_error_t error) { Serial.printf("OTA: error %u\n", (unsigned)error); });
+  ArduinoOTA.onStart([]() {
+    g_otaUpdating = true;
+    if (g_temperatureTaskHandle) vTaskSuspend(g_temperatureTaskHandle);
+    Serial.println("OTA: inicio");
+  });
+  ArduinoOTA.onProgress([](unsigned int, unsigned int) {
+    resetWatchdog();
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("OTA: fin");
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    g_otaUpdating = false;
+    if (g_temperatureTaskHandle) vTaskResume(g_temperatureTaskHandle);
+    Serial.printf("OTA: error %u\n", (unsigned)error);
+  });
   ArduinoOTA.begin();
+  g_otaReady = true;
   Serial.printf("OTA preparada en %s\n", WiFi.localIP().toString().c_str());
 }
 
 void temperatureTask(void* parameter) {
   (void)parameter;
   for (;;) {
+    if (g_otaUpdating) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
     if (WiFi.status() != WL_CONNECTED) conectarWiFi();
     float tempC = NAN;
     if (obtenerTemperaturaHTTP(tempC)) {
