@@ -15,9 +15,10 @@ Proyecto derivado de `hx711-2` para leer temperatura desde un endpoint HTTP y em
 ## Notas
 - Configura `TEMPERATURE_URL` en `config.h`; el endpoint debe devolver únicamente un número, por ejemplo `23.4`.
 - Ajusta `TEMPERATURE_HTTP_TIMEOUT_MS` si el servidor necesita más tiempo.
-- Para la posición física 3 del THN132N/BAR206 usa `OREGON_CHANNEL = 4`.
+- El perfil final desplegado usa `OREGON_CHANNEL = 1` y `OREGON_DEVICE_ID = 247`.
 - El firmware estable usa `OREGON_Q_STATE = 0x8` y calcula `byte6`/`byte7` con checksum Oregon y CRC8 EC40.
-- La aceptación en BAR206 debe comprobarse físicamente para cada perfil de canal/House/q.
+- Cada ciclo emite una sola ráfaga con `OREGON_FRAME_REPEATS = 2`, separadas por `OREGON_GAP_US`, cada 39 s.
+- La fase se conserva con `OREGON_PERSIST_TX_PHASE = true`; no borrar NVS durante una OTA.
 - Si el endpoint HTTP no responde a tiempo reutiliza la última temperatura válida persistida.
 
 ## Perfil ESP32-WROOM + CC1101 validado
@@ -36,11 +37,15 @@ Valores activos en `config.h`:
 | `CC1101_PKTCTRL0_VALUE` | `0x32` | Modo TX asíncrono validado. |
 | `CC1101_ASYNC_DATA_RATE_BPS` | 2000 | Perfil ganador del barrido. |
 | `CC1101_FREQ*` | `0x10B071` | Frecuencia nominal 433.920 MHz; rtl_433 mide ~433.971-433.978 MHz. |
-| `OREGON_HIGH_US` | 471 µs | Duración alta Manchester medida/ajustada contra capturas BAR206. |
-| `OREGON_LOW_US` | 506 µs | Duración baja Manchester medida/ajustada contra capturas BAR206. |
-| `OREGON_GAP_US` | 8714 µs | Separación entre frames dentro de la ráfaga. |
-| `OREGON_BURST_GAP_MS` | 9000 ms | Separación entre ráfagas dentro del slot. |
-| `OREGON_CONTINUOUS_PERIOD_MS` | 43011 ms | Cadencia observada como 43.0 s en rtl_433. |
+| `OREGON_DEVICE_ID` | 247 | Identidad del clon final. |
+| `OREGON_CHANNEL` | 1 | Canal del sensor original. |
+| `OREGON_Q_STATE` | `0x8` | Estado EC40 del perfil final. |
+| `OREGON_HIGH_US` | 496 µs | Duración alta Manchester medida en el original. |
+| `OREGON_LOW_US` | 480 µs | Duración baja Manchester medida en el original. |
+| `OREGON_GAP_US` | 8714 µs | Separación entre las dos tramas de la única ráfaga. |
+| `OREGON_FRAME_REPEATS` | 2 | Dos tramas idénticas por ráfaga. |
+| `OREGON_SEND_BURSTS` | 1 | Sin segunda ráfaga a +9 s. |
+| `OREGON_CONTINUOUS_PERIOD_MS` | 39000 ms | Cadencia observada del original. |
 | `CC1101_RECOVER_EVERY_SENDS` | 0 | Recuperación suave del CC1101 desactivada. |
 | `AUTO_RESTART_HOURS` | 0 | Reinicio ESP desactivado; no fue buena estrategia para BAR206. |
 
@@ -63,15 +68,15 @@ Comprobación recomendada tras flashear:
 rtl_433 -R 12 -M level -M time:iso -f 433920000 -s 250k -g 0 -F json -T 300s
 ```
 
-No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criterio esperado: `Oregon-THN132N id=255 ch=4`, temperatura del endpoint HTTP, frecuencia medida ~433.971-433.978 MHz, SNR > 9 dB y deltas de 43 s.
+No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criterio esperado: `Oregon-THN132N id=247 ch=1`, temperatura del endpoint HTTP, frecuencia medida ~433.971-433.978 MHz y deltas de 39 s.
 
 ## Pruebas realizadas
 
 - FS1000A en ESP32-WROOM funcionó con compensación `OREGON_HIGH_US=476`, `OREGON_LOW_US=504`, `OREGON_GAP_US=9290`; desvío medido aproximado `+4/-8/-4/+12 µs`, pero se descartó por deriva y estabilidad inferior.
 - CC1101 falló inicialmente con `invert=false`; emitía señal pero sin decode THN132N.
 - Barrido CC1101 encontró primer decode funcional con `invert=true`, `PKTCTRL0=0x32`, `drate=2000`, frecuencia nominal 433.920 MHz.
-- Validación CC1101 5 min: decodes `Oregon-THN132N id=255 ch=4`, cadencia ~43 s, RSSI ~+1.6 dB, SNR ~8.7-10.2 dB.
-- Tras falsos negativos de SDR, se confirmó que `-g 0` decodifica correctamente: `30.7-30.9 °C`, frecuencia medida `433.971-433.977 MHz`, SNR hasta 33 dB.
-- Autorestart cada 12 h provocó `--`/no fue fiable para BAR206; se desactivó.
-- Recuperación suave del CC1101 se probó forzada cada envío: 6 ventanas seguidas OK, cadencia 43.0 s.
-- Recuperación normal cada 500 envíos se flasheó y validó: decodes `30.6 °C`, `id=255 ch=4`, cadencia 43.0 s.
+- El emisor original observado con SDR es `id=64`, canal 1, con dos decodificaciones por emisión y periodo aproximado de 39 s.
+- El clon final observado con SDR es `id=247`, canal 1, con dos decodificaciones por emisión y periodo de 39 s.
+- La segunda ráfaga a +9 s era un error de implementación y fue eliminada en `8b1f6d3`.
+- La OTA final se realizó en `192.168.1.52` y la fase de emisión se mantuvo persistida.
+- La captura final del clon mostró `id=247 ch=1`, dos decodificaciones por emisión y deltas de 39 s.
