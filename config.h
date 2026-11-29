@@ -34,8 +34,8 @@ const RFBackend RF_BACKEND = RF_BACKEND_CC1101;
 
 // -------------------- Oregon TX --------------------
 const int TX_GPIO = 4;  // CC1101 GDO0
-const uint8_t OREGON_CHANNEL = 4;
-const uint8_t OREGON_DEVICE_ID = 255;
+const uint8_t OREGON_CHANNEL = 1;
+const uint8_t OREGON_DEVICE_ID = 247;
 const uint8_t OREGON_ROLLING_CODE = 0x2;
 const uint16_t OREGON_HIGH_US = 496;
 const uint16_t OREGON_LOW_US  = 480;
@@ -44,11 +44,12 @@ const uint8_t OREGON_FRAME_REPEATS = 2;
 const uint8_t OREGON_SEND_BURSTS = 2;
 const uint16_t OREGON_BURST_GAP_MS = 9000;
 const uint8_t OREGON_LATE_SEND_GRACE_SEC = 6;
-const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 43;
-const uint32_t OREGON_CONTINUOUS_PERIOD_MS = 43011;
-const uint64_t OREGON_PHASE_REFERENCE_MS = 1794336051135ULL;
+const uint32_t OREGON_CONTINUOUS_PERIOD_SEC = 39;
+const uint32_t OREGON_CONTINUOUS_PERIOD_MS = 39000;
+const uint64_t OREGON_PHASE_REFERENCE_MS = 1795428591910ULL;
+const uint32_t OREGON_PHASE_ANCHOR_VERSION = 3;
 const bool OREGON_PERSIST_TX_PHASE = true;
-const bool OREGON_SEND_IMMEDIATELY = true;
+const bool OREGON_SEND_IMMEDIATELY = false;
 const bool OREGON_SEND_BOOT_FRAME = false;
 const float OREGON_BOOT_TEMP_C = 21.0f;
 const bool RF_VERBOSE_LOG = false;

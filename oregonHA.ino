@@ -62,6 +62,8 @@ void maybeScheduledRestart(uint32_t nextSendMs);
 uint64_t currentEpochMs();
 uint64_t loadLastSendEpochMs();
 void saveLastSendEpochMs(uint64_t epochMs);
+uint64_t loadPhaseAnchorMs();
+void savePhaseAnchorMs(uint64_t epochMs);
 uint64_t nextSendEpochMs(uint64_t nowMs, uint64_t lastMs);
 uint64_t nextPhaseSlotMs(uint64_t nowMs, uint64_t anchorMs);
 
@@ -128,18 +130,21 @@ void setup() {
     }
     if (g_timeOk && OREGON_PERSIST_TX_PHASE) {
       uint64_t nowMs = currentEpochMs();
-      uint64_t lastMs = loadLastSendEpochMs();
-      uint64_t anchorMs = OREGON_PHASE_REFERENCE_MS != 0 ? OREGON_PHASE_REFERENCE_MS : lastMs;
+      uint64_t anchorMs = loadPhaseAnchorMs();
+      if (anchorMs == 0) {
+        anchorMs = OREGON_PHASE_REFERENCE_MS;
+        savePhaseAnchorMs(anchorMs);
+      }
       if (anchorMs > 0 && anchorMs < nowMs) {
         g_phaseAnchorMs = anchorMs;
         g_nextContinuousEpochMs = nextPhaseSlotMs(nowMs, g_phaseAnchorMs);
         g_continuousAnchorValid = true;
       } else {
         g_phaseAnchorMs = 0;
-        g_nextContinuousEpochMs = nowMs;
+        g_nextContinuousEpochMs = 0;
         g_continuousAnchorValid = false;
       }
-      g_continuousPhaseReady = true;
+      g_continuousPhaseReady = g_continuousAnchorValid;
     }
     startTemperatureTask();
     return;
@@ -271,6 +276,12 @@ void loop() {
     recoveryFramePending = true;
     phaseInitialized = true;
   }
+  if (!g_timeOk || !g_continuousPhaseReady || !g_continuousAnchorValid) {
+    serviceOTA();
+    resetWatchdog();
+    delay(100);
+    return;
+  }
   int32_t waitMs = (int32_t)(nextSendMs - millis());
   while (waitMs > 100) {
     serviceOTA();
@@ -281,7 +292,11 @@ void loop() {
   }
   ArduinoOTA.handle();
   resetWatchdog();
-  while ((int32_t)(nextSendMs - millis()) > 0) {}
+  while ((int32_t)(nextSendMs - millis()) > 0) {
+    serviceOTA();
+    resetWatchdog();
+    delay(1);
+  }
 
   if (RF_BACKEND == RF_BACKEND_FS1000A) taskDISABLE_INTERRUPTS();
 
@@ -297,19 +312,14 @@ void loop() {
     tempC = OREGON_BOOT_TEMP_C;
   }
 
-  bool wifiStoppedForRf = false;
-  if (RF_BACKEND == RF_BACKEND_CC1101 && WiFi.status() == WL_CONNECTED) {
-    esp_wifi_stop();
-    wifiStoppedForRf = true;
-    delay(20);
-  }
-
+  const uint64_t scheduledEpochMs = g_nextContinuousEpochMs;
+  const uint64_t emitEpochMs = currentEpochMs();
+  Serial.printf("TX_SLOT scheduled_ms=%llu emit_ms=%llu delta_ms=%lld\n",
+                scheduledEpochMs, emitEpochMs,
+                (long long)((int64_t)emitEpochMs - (int64_t)scheduledEpochMs));
   Serial.println("\n--- Enviando Oregon ---");
   sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
-  if (wifiStoppedForRf) {
-    esp_wifi_start();
-    WiFi.reconnect();
-  }
+  Serial.printf("TX_DONE epoch_ms=%llu\n", currentEpochMs());
   if (RF_BACKEND == RF_BACKEND_FS1000A) taskENABLE_INTERRUPTS();
   nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   while ((int32_t)(millis() - nextSendMs) >= 0) {
@@ -321,7 +331,8 @@ void loop() {
       const int64_t waitMs = (int64_t)g_nextContinuousEpochMs - (int64_t)nowMs;
       nextSendMs = millis() + (uint32_t)(waitMs > 0 ? waitMs : 1);
     } else {
-      saveLastSendEpochMs(currentEpochMs());
+      g_nextContinuousEpochMs = scheduledEpochMs + OREGON_CONTINUOUS_PERIOD_MS;
+      saveLastSendEpochMs(scheduledEpochMs);
     }
   }
   recoveryFrameSent = false;
@@ -393,6 +404,21 @@ uint64_t loadLastSendEpochMs() {
   return epochMs;
 }
 
+uint64_t loadPhaseAnchorMs() {
+  g_prefs.begin("oregon", true);
+  uint32_t version = g_prefs.getUInt("phase_ver", 0);
+  uint64_t epochMs = version == OREGON_PHASE_ANCHOR_VERSION ? g_prefs.getULong64("phase_ms", 0) : 0;
+  g_prefs.end();
+  return epochMs;
+}
+
+void savePhaseAnchorMs(uint64_t epochMs) {
+  g_prefs.begin("oregon", false);
+  g_prefs.putUInt("phase_ver", OREGON_PHASE_ANCHOR_VERSION);
+  g_prefs.putULong64("phase_ms", epochMs);
+  g_prefs.end();
+}
+
 void saveLastSendEpochMs(uint64_t epochMs) {
   g_prefs.begin("oregon", false);
   g_prefs.putULong64("last_tx_ms", epochMs);
@@ -437,9 +463,12 @@ void printPersistentDiagnostics() {
   const uint8_t code = g_prefs.getUChar("rf_fail_code", 0);
   const uint8_t marcstate = g_prefs.getUChar("rf_fail_marc", 0);
   const uint64_t whenMs = g_prefs.getULong64("rf_fail_ms", 0);
+  const uint32_t phaseVersion = g_prefs.getUInt("phase_ver", 0);
+  const uint64_t phaseMs = g_prefs.getULong64("phase_ms", 0);
   g_prefs.end();
-  Serial.printf("Diag reset=%d rf_failures=%lu last_rf_code=%u last_marc=0x%02X last_rf_ms=%llu\n",
-                (int)esp_reset_reason(), (unsigned long)failures, code, marcstate, whenMs);
+  Serial.printf("Diag reset=%d rf_failures=%lu last_rf_code=%u last_marc=0x%02X last_rf_ms=%llu phase_ver=%lu phase_ms=%llu\n",
+                (int)esp_reset_reason(), (unsigned long)failures, code, marcstate, whenMs,
+                (unsigned long)phaseVersion, phaseMs);
 }
 
 void recordRfFailure(uint8_t code, uint8_t marcstate) {
@@ -551,18 +580,26 @@ static void temp_to_e_d(float temp_c, int &e, int &d) {
   d = t10 - abs_e * 10;
 }
 
-static uint16_t calc_R12(float temp_c) {
+static uint8_t calc_ec40_crc_byte7(float temp_c, uint8_t channel, uint8_t q) {
   int e, d;
   temp_to_e_d(temp_c, e, d);
+  if (d < 0) d = 0;
+  if (d > 9) d = 9;
 
-  if (e < M_MIN_E) e = M_MIN_E;
-  if (e > M_MAX_E) e = M_MAX_E;
-  if (d < 0)       d = 0;
-  if (d > 9)       d = 9;
-
-  uint16_t P = P_TABLE[d];
-  uint16_t M = M_TABLE[e - M_MIN_E];
-  return (P ^ M) & 0x0FFF;
+  uint8_t values[3] = {
+    (uint8_t)(((channel & 0x0F) << 4) | (q & 0x0F)),
+    (uint8_t)(((d & 0x0F) << 4) | (abs(e) % 10)),
+    (uint8_t)(((abs(e) / 10) << 4) | (temp_c < 0.0f ? 0x08 : 0x00))
+  };
+  uint8_t crc = 0x4A;
+  for (uint8_t i = 0; i < 3; ++i) {
+    crc ^= values[i];
+    for (uint8_t bit = 0; bit < 8; ++bit) {
+      crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x07) : (uint8_t)(crc << 1);
+    }
+  }
+  uint8_t value = crc ^ 0x59;
+  return (uint8_t)(((value << 4) & 0xF0) | ((value >> 4) & 0x0F));
 }
 
 static uint8_t calc_os21_checksum(const uint8_t msg[8]) {
@@ -609,14 +646,10 @@ static void build_ec40_post(float temp_c, uint8_t channel, uint8_t device_id, ui
 
   temp_to_bcd_bytes(temp_c, msg[4], msg[5]);
 
-  uint16_t r12 = calc_R12(temp_c);
-  if (device_id == 255 && channel == 4) {
-    r12 ^= 0x9E1;
-  }
-  msg[3] = (uint8_t)((msg[3] & 0xF0) | ((r12 >> 8) & 0x0F));
-  msg[7] = (uint8_t)(r12 & 0xFF);
-
+  const uint8_t q = 0x8;
+  msg[3] = (uint8_t)((msg[3] & 0xF0) | q);
   msg[6] = calc_os21_checksum(msg);
+  msg[7] = calc_ec40_crc_byte7(temp_c, channel, q);
 }
 
 static void reflect_nibbles(const uint8_t *in, uint8_t *out, size_t len) {
@@ -1169,6 +1202,7 @@ void startTemperatureTask() {
 
 void iniciarOTA() {
   ArduinoOTA.setHostname("oregon-http");
+  ArduinoOTA.setPort(3232);
 #ifdef SECRET_OTA_PASSWORD
   ArduinoOTA.setPassword(SECRET_OTA_PASSWORD);
 #endif
