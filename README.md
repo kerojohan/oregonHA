@@ -16,7 +16,8 @@ Proyecto derivado de `hx711-2` para leer temperatura desde un endpoint HTTP y em
 - Configura `TEMPERATURE_URL` en `config.h`; el endpoint debe devolver únicamente un número, por ejemplo `23.4`.
 - Ajusta `TEMPERATURE_HTTP_TIMEOUT_MS` si el servidor necesita más tiempo.
 - Para la posición física 3 del THN132N/BAR206 usa `OREGON_CHANNEL = 4`.
-- La emulación validada en pantalla usa `OREGON_DEVICE_ID = 255` y corrección R12 `0x9E1` para `channel=4`.
+- El firmware estable usa `OREGON_Q_STATE = 0x8` y calcula `byte6`/`byte7` con checksum Oregon y CRC8 EC40.
+- La aceptación en BAR206 debe comprobarse físicamente para cada perfil de canal/House/q.
 - Si el endpoint HTTP no responde a tiempo reutiliza la última temperatura válida persistida.
 
 ## Perfil ESP32-WROOM + CC1101 validado
