@@ -222,7 +222,7 @@ void setup() {
   logPhaseMs("boot", bootStartMs);
   Serial.println("\n--- Enviando Oregon ---");
   phaseStart = millis();
-  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_Q_STATE);
   logPhaseMs("transmisión RF completa", phaseStart);
 
   if (g_timeOk) {
@@ -318,7 +318,7 @@ void loop() {
                 scheduledEpochMs, emitEpochMs,
                 (long long)((int64_t)emitEpochMs - (int64_t)scheduledEpochMs));
   Serial.println("\n--- Enviando Oregon ---");
-  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_Q_STATE);
   Serial.printf("TX_DONE epoch_ms=%llu\n", currentEpochMs());
   if (RF_BACKEND == RF_BACKEND_FS1000A) taskENABLE_INTERRUPTS();
   nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
@@ -551,26 +551,6 @@ uint32_t logPhaseMs(const char* name, uint32_t startMs) {
 // ---------------------------------------------------------------------------
 // OREGON TX (FS1000A)
 // ---------------------------------------------------------------------------
-
-static const uint16_t P_TABLE[10] = {
-  0x000, 0x075, 0x0EA, 0x09F, 0x0B5,
-  0x0C0, 0x05F, 0x02A, 0x06B, 0x01E
-};
-
-static const int8_t  M_MIN_E = -16;
-static const int8_t  M_MAX_E =  54;
-
-static const uint16_t M_TABLE[71] = {
-  0x2A1, 0x252, 0x203, 0x2B5, 0x2E4, 0x217, 0x246, 0x29A,
-  0x2CB, 0x2F7, 0x2A6, 0x255, 0x204, 0x2B2, 0x2E3, 0x210,
-  0x2C2, 0x148, 0x1BB, 0x1EA, 0x15C, 0x10D, 0x1FE, 0x1AF,
-  0x193, 0x1C2, 0x11E, 0x14F, 0x1BC, 0x236, 0x280, 0x10A,
-  0x1F9, 0x1A8, 0x194, 0x866, 0x2CC, 0x146, 0x1B5, 0x1E4,
-  0x152, 0x103, 0x1F0, 0x1A1, 0x246, 0x1CC, 0x110, 0x141,
-  0x1B2, 0x1E3, 0x8F6, 0x8A7, 0x854, 0x805, 0x839, 0x868,
-  0x8C6, 0x897, 0x864, 0x835, 0x883, 0x8D2, 0x821, 0x870,
-  0x84C, 0x81D, 0x162, 0x133, 0x863, 0x191, 0x884
-};
 
 static void temp_to_e_d(float temp_c, int &e, int &d) {
   e = (int)temp_c;
