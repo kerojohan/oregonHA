@@ -168,7 +168,7 @@ void setup() {
   logPhaseMs("boot", bootStartMs);
   Serial.println("\n--- Enviando Oregon ---");
   phaseStart = millis();
-  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_Q_STATE);
   logPhaseMs("transmisión RF completa", phaseStart);
 
   if (g_timeOk) {
@@ -216,7 +216,7 @@ void loop() {
   }
 
   Serial.println("\n--- Enviando Oregon ---");
-  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_ROLLING_CODE);
+  sendOregonFrame(tempC, OREGON_CHANNEL, OREGON_DEVICE_ID, OREGON_Q_STATE);
   nextSendMs += OREGON_CONTINUOUS_PERIOD_MS;
   if ((int32_t)(millis() - nextSendMs) > 0) {
     nextSendMs = millis() + OREGON_CONTINUOUS_PERIOD_MS;
@@ -344,26 +344,6 @@ uint32_t logPhaseMs(const char* name, uint32_t startMs) {
 // OREGON TX (FS1000A)
 // ---------------------------------------------------------------------------
 
-static const uint16_t P_TABLE[10] = {
-  0x000, 0x075, 0x0EA, 0x09F, 0x0B5,
-  0x0C0, 0x05F, 0x02A, 0x06B, 0x01E
-};
-
-static const int8_t  M_MIN_E = -16;
-static const int8_t  M_MAX_E =  54;
-
-static const uint16_t M_TABLE[71] = {
-  0x2A1, 0x252, 0x203, 0x2B5, 0x2E4, 0x217, 0x246, 0x29A,
-  0x2CB, 0x2F7, 0x2A6, 0x255, 0x204, 0x2B2, 0x2E3, 0x210,
-  0x2C2, 0x148, 0x1BB, 0x1EA, 0x15C, 0x10D, 0x1FE, 0x1AF,
-  0x193, 0x1C2, 0x11E, 0x14F, 0x1BC, 0x236, 0x280, 0x10A,
-  0x1F9, 0x1A8, 0x194, 0x866, 0x2CC, 0x146, 0x1B5, 0x1E4,
-  0x152, 0x103, 0x1F0, 0x1A1, 0x246, 0x1CC, 0x110, 0x141,
-  0x1B2, 0x1E3, 0x8F6, 0x8A7, 0x854, 0x805, 0x839, 0x868,
-  0x8C6, 0x897, 0x864, 0x835, 0x883, 0x8D2, 0x821, 0x870,
-  0x84C, 0x81D, 0x162, 0x133, 0x863, 0x191, 0x884
-};
-
 static void temp_to_e_d(float temp_c, int &e, int &d) {
   e = (int)temp_c;
   float absT = fabsf(temp_c);
@@ -372,18 +352,25 @@ static void temp_to_e_d(float temp_c, int &e, int &d) {
   d = t10 - abs_e * 10;
 }
 
-static uint16_t calc_R12(float temp_c) {
+static uint8_t calc_ec40_crc_byte7(float temp_c, uint8_t channel, uint8_t q) {
   int e, d;
   temp_to_e_d(temp_c, e, d);
-
-  if (e < M_MIN_E) e = M_MIN_E;
-  if (e > M_MAX_E) e = M_MAX_E;
-  if (d < 0)       d = 0;
-  if (d > 9)       d = 9;
-
-  uint16_t P = P_TABLE[d];
-  uint16_t M = M_TABLE[e - M_MIN_E];
-  return (P ^ M) & 0x0FFF;
+  if (d < 0) d = 0;
+  if (d > 9) d = 9;
+  uint8_t values[3] = {
+    (uint8_t)(((channel & 0x0F) << 4) | (q & 0x0F)),
+    (uint8_t)(((d & 0x0F) << 4) | (abs(e) % 10)),
+    (uint8_t)(((abs(e) / 10) << 4) | (temp_c < 0.0f ? 0x08 : 0x00))
+  };
+  uint8_t crc = 0x4A;
+  for (uint8_t i = 0; i < 3; ++i) {
+    crc ^= values[i];
+    for (uint8_t bit = 0; bit < 8; ++bit) {
+      crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x07) : (uint8_t)(crc << 1);
+    }
+  }
+  uint8_t value = crc ^ 0x59;
+  return (uint8_t)(((value << 4) & 0xF0) | ((value >> 4) & 0x0F));
 }
 
 static uint8_t calc_os21_checksum(const uint8_t msg[8]) {
@@ -430,14 +417,10 @@ static void build_ec40_post(float temp_c, uint8_t channel, uint8_t device_id, ui
 
   temp_to_bcd_bytes(temp_c, msg[4], msg[5]);
 
-  uint16_t r12 = calc_R12(temp_c);
-  if (device_id == 255 && channel == 4) {
-    r12 ^= 0x9E1;
-  }
-  msg[3] = (uint8_t)((msg[3] & 0xF0) | ((r12 >> 8) & 0x0F));
-  msg[7] = (uint8_t)(r12 & 0xFF);
-
+  const uint8_t q = 0x8;
+  msg[3] = (uint8_t)((msg[3] & 0xF0) | q);
   msg[6] = calc_os21_checksum(msg);
+  msg[7] = calc_ec40_crc_byte7(temp_c, channel, q);
 }
 
 static void reflect_nibbles(const uint8_t *in, uint8_t *out, size_t len) {
