@@ -16,8 +16,9 @@ Proyecto derivado de `hx711-2` para leer temperatura desde un endpoint HTTP y em
 - Configura `TEMPERATURE_URL` en `config.h`; el endpoint debe devolver únicamente un número, por ejemplo `23.4`.
 - Ajusta `TEMPERATURE_HTTP_TIMEOUT_MS` si el servidor necesita más tiempo.
 - El perfil final desplegado usa `OREGON_CHANNEL = 1` y `OREGON_DEVICE_ID = 247`.
+- Las cadencias objetivo por canal son: canal 1 = 39 s, canal 2 = 41 s y canal 4 = 43 s.
 - El firmware estable usa `OREGON_Q_STATE = 0x8` y calcula `byte6`/`byte7` con checksum Oregon y CRC8 EC40.
-- Cada ciclo emite una sola ráfaga con `OREGON_FRAME_REPEATS = 2`, separadas por `OREGON_GAP_US`, cada 39 s.
+- Cada ciclo emite una sola ráfaga con `OREGON_FRAME_REPEATS = 2`, separadas por `OREGON_GAP_US`, cada 39 s en el perfil final.
 - La fase se conserva con `OREGON_PERSIST_TX_PHASE = true`; no borrar NVS durante una OTA.
 - Si el endpoint HTTP no responde a tiempo reutiliza la última temperatura válida persistida.
 
@@ -45,7 +46,7 @@ Valores activos en `config.h`:
 | `OREGON_GAP_US` | 8714 µs | Separación entre las dos tramas de la única ráfaga. |
 | `OREGON_FRAME_REPEATS` | 2 | Dos tramas idénticas por ráfaga. |
 | `OREGON_SEND_BURSTS` | 1 | Sin segunda ráfaga a +9 s. |
-| `OREGON_CONTINUOUS_PERIOD_MS` | 39000 ms | Cadencia observada del original. |
+| `OREGON_CONTINUOUS_PERIOD_MS` | 39000 ms | Cadencia del perfil final canal 1. |
 | `CC1101_RECOVER_EVERY_SENDS` | 0 | Recuperación suave del CC1101 desactivada. |
 | `AUTO_RESTART_HOURS` | 0 | Reinicio ESP desactivado; no fue buena estrategia para BAR206. |
 
@@ -77,6 +78,6 @@ No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criter
 - Barrido CC1101 encontró primer decode funcional con `invert=true`, `PKTCTRL0=0x32`, `drate=2000`, frecuencia nominal 433.920 MHz.
 - El emisor original observado con SDR es `id=64`, canal 1, con dos decodificaciones por emisión y periodo aproximado de 39 s.
 - El clon final observado con SDR es `id=247`, canal 1, con dos decodificaciones por emisión y periodo de 39 s.
-- La segunda ráfaga a +9 s era un error de implementación y fue eliminada en `9da137b`.
+- La segunda ráfaga a +9 s era un error de implementación y fue eliminada en `8b1f6d3`; el estado documental posterior está en `6828b3d`.
 - La OTA final se realizó en `192.168.1.52` y la fase de emisión se mantuvo persistida.
 - La captura final del clon mostró `id=247 ch=1`, dos decodificaciones por emisión y deltas de 39 s.

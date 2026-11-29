@@ -3,14 +3,14 @@
 set -euo pipefail
 
 CHANNEL=1
-DEVICE_ID=144
+DEVICE_ID=247
 FREQ=433920000
-GAIN="auto"
+GAIN="19.2"
 PPM=0
 DURATION=""
 DEVICE_INDEX=""
 SUMMARY_EVERY=30
-EXPECTED_PERIOD=43
+EXPECTED_PERIOD=39
 LATE_GRACE=8
 DUPLICATE_WITHIN=15
 TEMP_GRACE_C="0.2"
@@ -29,14 +29,14 @@ Busca tramas Oregon en rtl_433 y resalta las que coinciden con nuestro emisor.
 
 Opciones:
   -c, --channel N         Canal esperado Oregon (por defecto: 1)
-  -i, --id N              Device/house id esperado (por defecto: 144)
+  -i, --id N              Device/house id esperado (por defecto: 247)
   -f, --freq HZ           Frecuencia SDR (por defecto: 433920000)
-  -g, --gain VAL          Ganancia rtl_433 (por defecto: auto)
+  -g, --gain VAL          Ganancia rtl_433 (por defecto: 19.2)
   -p, --ppm N             Correccion PPM (por defecto: 0)
   -d, --device IDX        Indice/dispositivo rtl_433
   -T, --time SPEC         Duracion rtl_433, por ejemplo 90s o 5m
   -s, --summary SEC       Resumen cada N segundos (por defecto: 30)
-  --period SEC            Periodo esperado entre matches (por defecto: 43)
+  --period SEC            Periodo esperado entre matches (por defecto: 39)
   --late-grace SEC        Margen para descuadre de tiempo (por defecto: 8)
   --duplicate-within SEC  Ignora rafagas duplicadas para auditoria (por defecto: 15)
   --temp-grace C          Margen temperatura RF vs HA (por defecto: 0.2)
