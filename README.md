@@ -78,6 +78,6 @@ No usar `-g auto` para validar esta variante: puede dar falsos negativos. Criter
 - Barrido CC1101 encontró primer decode funcional con `invert=true`, `PKTCTRL0=0x32`, `drate=2000`, frecuencia nominal 433.920 MHz.
 - El emisor original observado con SDR es `id=64`, canal 1, con dos decodificaciones por emisión y periodo aproximado de 39 s.
 - El clon final observado con SDR es `id=247`, canal 1, con dos decodificaciones por emisión y periodo de 39 s.
-- La segunda ráfaga a +9 s era un error de implementación y fue eliminada en `8b1f6d3`; el estado documental posterior está en `6828b3d`.
+- La segunda ráfaga a +9 s era un error de implementación y fue eliminada en `8b1f6d3`; el estado documental posterior está en `e5de801`.
 - La OTA final se realizó en `192.168.1.52` y la fase de emisión se mantuvo persistida.
 - La captura final del clon mostró `id=247 ch=1`, dos decodificaciones por emisión y deltas de 39 s.
